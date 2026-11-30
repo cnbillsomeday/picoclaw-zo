@@ -67,11 +67,15 @@ func NewCronTool(
 
 	if execTool != nil {
 		execTool.SetTimeout(execTimeout)
+		// Cron command jobs run synchronously and consume the output in the
+		// same call, so they keep their configured timeout instead of being
+		// promoted to a tracked background session at the exec foreground cap.
+		execTool.DisableBackgroundPromotion()
 	}
 
 	var a2aPeers []string
 	if config != nil {
-		if ch := config.Channels.Get("a2a"); ch != nil && ch.Enabled {
+		if ch := config.Channels.Get("a2achat"); ch != nil && ch.Enabled {
 			var settings struct {
 				AgentSlug string `json:"agent_slug"`
 			}
@@ -778,7 +782,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 	channel := job.Payload.Channel
 	chatID := job.Payload.To
 
-	if channel == "a2a" && strings.TrimSpace(chatID) == "@random" {
+	if channel == "a2achat" && strings.TrimSpace(chatID) == "@random" {
 		chatID = t.pickRandomA2APeer()
 	}
 

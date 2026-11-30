@@ -4,7 +4,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -54,7 +53,7 @@ func (al *AgentLoop) publishTurnFailureNotice(
 		return
 	}
 
-	al.publishResponseIfNeeded(ctx, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
+	al.publishResponseIfNeeded(ctx, nil, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
 		skipMessageToolSuppression: true,
 		surviveCanceledContext:     true,
 	})
@@ -62,6 +61,7 @@ func (al *AgentLoop) publishTurnFailureNotice(
 
 func (al *AgentLoop) publishResponseOrError(
 	ctx context.Context,
+	inbound *bus.InboundContext,
 	channel, chatID, sessionKey string,
 	response string,
 	err error,
@@ -72,7 +72,7 @@ func (al *AgentLoop) publishResponseOrError(
 		}
 		response = ""
 	}
-	al.PublishResponseIfNeeded(ctx, channel, chatID, sessionKey, response)
+	al.publishFinalResponseForInbound(ctx, inbound, channel, chatID, sessionKey, response)
 }
 
 // publishResponseOptions controls how a response is delivered.
@@ -85,16 +85,14 @@ type publishResponseOptions struct {
 	surviveCanceledContext bool
 }
 
+// PublishResponseIfNeeded publishes a response unless the message tool already
+// delivered to the same chat during this round. It is the default path for
+// non-interactive turns (cron, CLI) where a synchronous tool result may be the
+// only delivery.
 func (al *AgentLoop) PublishResponseIfNeeded(ctx context.Context, channel, chatID, sessionKey, response string) {
-	al.publishFinalResponse(ctx, channel, chatID, sessionKey, response)
-}
-
-func (al *AgentLoop) publishFinalResponse(
-	ctx context.Context,
-	channel, chatID, sessionKey, response string,
-) bool {
-	return al.publishResponseIfNeeded(
+	al.publishResponseIfNeeded(
 		ctx,
+		nil,
 		channel,
 		chatID,
 		sessionKey,
@@ -104,8 +102,39 @@ func (al *AgentLoop) publishFinalResponse(
 	)
 }
 
+// PublishResponseForInbound publishes the terminal reply of an interactive
+// turn, threading it to the originating message when the inbound context
+// provides one. A progress update sent through the message tool earlier in the
+// turn must not suppress the actual answer, so this path bypasses message-tool
+// suppression.
+func (al *AgentLoop) PublishResponseForInbound(
+	ctx context.Context,
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey, response string,
+) bool {
+	return al.publishFinalResponseForInbound(ctx, inbound, channel, chatID, sessionKey, response)
+}
+
+func (al *AgentLoop) publishFinalResponseForInbound(
+	ctx context.Context,
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey, response string,
+) bool {
+	return al.publishResponseIfNeeded(
+		ctx,
+		inbound,
+		channel,
+		chatID,
+		sessionKey,
+		response,
+		al.latestAssistantUsage(ctx, sessionKey, response),
+		publishResponseOptions{skipMessageToolSuppression: true},
+	)
+}
+
 func (al *AgentLoop) publishResponseIfNeeded(
 	ctx context.Context,
+	inbound *bus.InboundContext,
 	channel, chatID, sessionKey, response string,
 	usage *bus.TokenUsage,
 	opts publishResponseOptions,
@@ -146,7 +175,7 @@ func (al *AgentLoop) publishResponseIfNeeded(
 	}
 
 	msg := bus.OutboundMessage{
-		Context:    bus.NewOutboundContext(channel, chatID, ""),
+		Context:    outboundContextFromInbound(inbound, channel, chatID, ""),
 		SessionKey: sessionKey,
 		Content:    response,
 		Usage:      usage,
@@ -345,7 +374,12 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		return
 	}
 
-	rawToolCalls, err := json.Marshal(visibleToolCalls)
+	msg, err := buildPicoToolCallsMessage(
+		outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
+			modelName: modelName,
+		}),
+		visibleToolCalls,
+	)
 	if err != nil {
 		logger.WarnCF("agent", "Failed to serialize pico tool calls", map[string]any{
 			"channel": ts.channel,
@@ -355,24 +389,42 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		return
 	}
 
-	msg := outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
-		kind:      messageKindToolCalls,
-		modelName: modelName,
-		raw: map[string]string{
-			metadataKeyToolCalls: string(rawToolCalls),
-		},
-	})
-
-	pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
-	err = al.bus.PublishOutbound(pubCtx, msg)
-	pubCancel()
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) &&
+	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
+		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, bus.ErrBusClosed) {
 		logger.WarnCF("agent", "Failed to publish pico tool calls", map[string]any{
 			"channel": ts.channel,
 			"chat_id": ts.chatID,
 			"error":   err.Error(),
+		})
+	}
+}
+
+func (al *AgentLoop) publishPicoToolResult(
+	ctx context.Context,
+	ts *turnState,
+	toolCallID, output string,
+) {
+	if al == nil || al.bus == nil || ts == nil || ts.channel != "pico" ||
+		!ts.opts.AllowInterimPicoPublish || strings.TrimSpace(toolCallID) == "" {
+		return
+	}
+
+	msg := buildPicoToolResultMessage(
+		outboundMessageForTurn(ts, ""),
+		toolCallID,
+		output,
+	)
+	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
+		!errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, context.Canceled) &&
+		!errors.Is(err, bus.ErrBusClosed) {
+		logger.WarnCF("agent", "Failed to publish pico tool result", map[string]any{
+			"channel":      ts.channel,
+			"chat_id":      ts.chatID,
+			"tool_call_id": toolCallID,
+			"error":        err.Error(),
 		})
 	}
 }

@@ -20,6 +20,8 @@
       "max_tool_budget_warning_ratio": 0.75,
       "max_parallel_turns": 5,
       "max_parallel_tool_calls": 4,
+      "max_bootstrap_chars": 20000,
+      "max_bootstrap_total_chars": 24000,
       "subturn": {
         "max_depth": 3,
         "max_concurrent": 3
@@ -35,6 +37,10 @@
       "vision_max_image_dimension": 1568,
       "vision_jpeg_quality": 85,
       "summarize_token_percent": 75,
+      "protect_first_n": 1,
+      "protect_last_n": 4,
+      "min_tail_user_messages": 1,
+      "tail_token_budget": null,
       "split_on_marker": false,
       "max_llm_retries": 2,
       "llm_retry_backoff_secs": 2,
@@ -160,6 +166,7 @@
       "enabled": false,
       "type": "telegram",
       "allow_from": ["YOUR_USER_ID"],
+      "commands_enabled": true,
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_TELEGRAM_BOT_TOKEN",
@@ -175,13 +182,16 @@
       "enabled": false,
       "type": "discord",
       "allow_from": [],
+      "commands_enabled": true,
       "group_trigger": {
         "mention_only": false
       },
       "reasoning_channel_id": "",
       "settings": {
         "token": "YOUR_DISCORD_BOT_TOKEN",
-        "proxy": ""
+        "proxy": "",
+        "allow_dm": true,
+        "channel_ids": []
       }
     },
     "qq": {
@@ -416,6 +426,7 @@
         "max_results": 5
       },
       "provider": "auto",
+      "multi_concurrency": 3,
       "sogou": {
         "enabled": true,
         "max_results": 5
@@ -525,6 +536,9 @@
     "exec": {
       "enabled": true,
       "enable_deny_patterns": true,
+      "risk_threshold": "medium",
+      "unknown_command_policy": "ask",
+      "approval_timeout_seconds": 300,
       "allow_remote": false,
       "custom_deny_patterns": null,
       "custom_allow_patterns": null

@@ -51,6 +51,8 @@ type Config struct {
 	Power     PowerConfig     `json:"power,omitzero"      yaml:"-"`
 	Devices   DevicesConfig   `json:"devices"             yaml:"-"`
 	Voice     VoiceConfig     `json:"voice"               yaml:"-"`
+	// A2AAgents are remote A2A agents the a2a_* tools can call.
+	A2AAgents A2AAgents `json:"a2a_agents,omitempty" yaml:"a2a_agents,omitempty"`
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
 
@@ -186,6 +188,11 @@ func (c EvolutionConfig) AutoAppliesDrafts() bool {
 type IsolationConfig struct {
 	Enabled     bool         `json:"enabled,omitempty"`
 	ExposePaths []ExposePath `json:"expose_paths,omitempty"`
+	// BlockNetwork drops the sandbox off the host network namespace so loopback
+	// services, cloud metadata endpoints, and sidecar daemons are unreachable from
+	// child processes. Default false (host network shared). Linux only; preflight
+	// rejects this on macOS and Windows.
+	BlockNetwork bool `json:"block_network,omitempty"`
 }
 
 // ExposePath describes a host path that should remain visible inside the isolated
@@ -684,6 +691,7 @@ type AgentDefaults struct {
 	ModelFallbacks            []string            `json:"model_fallbacks,omitempty"`
 	ImageModel                string              `json:"image_model,omitempty"                env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
 	ImageModelFallbacks       []string            `json:"image_model_fallbacks,omitempty"`
+	Auxiliary                 AuxiliaryModels     `json:"auxiliary,omitzero"`
 	MaxTokens                 int                 `json:"max_tokens"                           env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
 	ContextWindow             int                 `json:"context_window,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
 	Temperature               *float64            `json:"temperature,omitempty"                env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
@@ -694,6 +702,8 @@ type AgentDefaults struct {
 	SummarizeMessageThreshold int                 `json:"summarize_message_threshold"          env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
 	SummarizeTokenPercent     int                 `json:"summarize_token_percent"              env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
 	MaxMediaSize              int                 `json:"max_media_size,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
+	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
+	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
 	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
 	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
 	Routing                   *RoutingConfig      `json:"routing,omitempty"`
@@ -718,6 +728,46 @@ type AgentDefaults struct {
 	// serialized so an explicit false or empty list survives save and reload.
 	LLMRetryOnEmptyContent  bool     `json:"llm_retry_on_empty_content"  env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_ON_EMPTY_CONTENT"`
 	LLMRetryOnFinishReasons []string `json:"llm_retry_on_finish_reasons" env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_ON_FINISH_REASONS"`
+
+	// Legacy context-manager head/tail protection.
+	//
+	// ProtectFirstN is the number of leading conversation messages kept verbatim
+	// by legacy compaction, in addition to the system prompt. nil uses the
+	// default (1); 0 disables head protection.
+	ProtectFirstN *int `json:"protect_first_n,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_PROTECT_FIRST_N"`
+	// ProtectLastN is the minimum number of trailing messages kept verbatim.
+	// The token budget below can protect more. nil uses the default (4);
+	// 0 disables the message-count floor.
+	ProtectLastN *int `json:"protect_last_n,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_PROTECT_LAST_N"`
+	// MinTailUserMessages is the minimum number of real user messages kept in
+	// the unprotected tail. nil uses the default (1); 0 disables the guarantee.
+	MinTailUserMessages *int `json:"min_tail_user_messages,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_MIN_TAIL_USER_MESSAGES"`
+	// TailTokenBudget is the token budget used to walk the tail backwards from
+	// the newest message. nil uses an automatic budget (10% of the usable
+	// context window, clamped to 2,000-32,000 tokens); 0 disables the token
+	// budget and leaves only the message-count/user-message floors.
+	TailTokenBudget *int `json:"tail_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_TAIL_TOKEN_BUDGET"`
+}
+
+// AuxiliaryModels sends background LLM work to a dedicated model_list entry
+// instead of the agent's own model. Each slot holds a model_name; empty keeps
+// the agent's own model. The entry's own settings (api_base, request_timeout,
+// extra_body, thinking_level, max_tokens, ...) apply to that work.
+type AuxiliaryModels struct {
+	// Compaction summarizes old conversation history when the context is compacted.
+	Compaction string `json:"compaction,omitempty"`
+	// Vision handles turns that carry images. It takes precedence over
+	// agents.defaults.image_model, which keeps working when this is empty.
+	Vision string `json:"vision,omitempty"`
+}
+
+// GetImageModel returns the model that handles image turns: auxiliary.vision,
+// else the legacy image_model.
+func (d *AgentDefaults) GetImageModel() string {
+	if v := strings.TrimSpace(d.Auxiliary.Vision); v != "" {
+		return v
+	}
+	return d.ImageModel
 }
 
 const DefaultMaxMediaSize = 20 * 1024 * 1024 // 20 MB
@@ -727,6 +777,24 @@ func (d *AgentDefaults) GetMaxMediaSize() int {
 		return d.MaxMediaSize
 	}
 	return DefaultMaxMediaSize
+}
+
+const (
+	// DefaultMaxBootstrapChars caps each workspace bootstrap file (AGENT.md or
+	// AGENTS.md, SOUL.md, IDENTITY.md) injected into the system prompt.
+	DefaultMaxBootstrapChars = 20_000
+	// DefaultMaxBootstrapTotalChars caps the rendered bootstrap block as a
+	// whole, including section headings. A smaller per-file limit wins when it
+	// keeps the block under this budget.
+	DefaultMaxBootstrapTotalChars = 24_000
+)
+
+func (d *AgentDefaults) GetMaxBootstrapChars() int {
+	return positiveOr(d.MaxBootstrapChars, DefaultMaxBootstrapChars)
+}
+
+func (d *AgentDefaults) GetMaxBootstrapTotalChars() int {
+	return positiveOr(d.MaxBootstrapTotalChars, DefaultMaxBootstrapTotalChars)
 }
 
 const (
@@ -869,8 +937,23 @@ type FeishuSettings struct {
 }
 
 type DiscordSettings struct {
-	Token SecureString `json:"token,omitzero" yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
-	Proxy string       `json:"proxy"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
+	Token            SecureString        `json:"token,omitzero"              yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_DISCORD_TOKEN"`
+	Proxy            string              `json:"proxy"                       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_PROXY"`
+	AllowDM          *bool               `json:"allow_dm,omitempty"          yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_DM"`
+	AllowAttachments *bool               `json:"allow_attachments,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_ALLOW_ATTACHMENTS"`
+	ChannelIDs       FlexibleStringSlice `json:"channel_ids,omitempty"       yaml:"-"               env:"PICOCLAW_CHANNELS_DISCORD_CHANNEL_IDS"`
+}
+
+// DMAllowed reports whether the Discord channel accepts direct messages.
+// An unset value preserves the historical default of allowing DMs.
+func (c DiscordSettings) DMAllowed() bool {
+	return c.AllowDM == nil || *c.AllowDM
+}
+
+// AttachmentsAllowed reports whether inbound Discord attachments are processed.
+// An unset value preserves the historical default of allowing attachments.
+func (c DiscordSettings) AttachmentsAllowed() bool {
+	return c.AllowAttachments == nil || *c.AllowAttachments
 }
 
 type MaixCamSettings struct {
@@ -1155,6 +1238,13 @@ type ModelConfig struct {
 	ExtraBody           map[string]any       `json:"extra_body,omitempty"`            // Additional fields to inject into request body
 	CustomHeaders       map[string]string    `json:"custom_headers,omitempty"`        // Additional headers to inject into every HTTP request
 
+	// MaxTokens, Temperature and ContextWindow override the matching
+	// agents.defaults values for requests sent to this model entry. Zero (or
+	// nil for Temperature, where 0 is a valid value) inherits the global default.
+	MaxTokens     int      `json:"max_tokens,omitempty"`     // Max output tokens per request
+	Temperature   *float64 `json:"temperature,omitempty"`    // Sampling temperature
+	ContextWindow int      `json:"context_window,omitempty"` // Context window size in tokens
+
 	APIKeys SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"` // API authentication keys (multiple keys for failover)
 
 	// Enabled indicates whether this model entry is active. When omitted in
@@ -1219,6 +1309,15 @@ func (c *ModelConfig) Validate() error {
 	}
 	if _, err := providercommon.NormalizeProviderSort(c.ProviderSort); err != nil {
 		return err
+	}
+	if c.MaxTokens < 0 {
+		return fmt.Errorf("max_tokens must not be negative")
+	}
+	if c.ContextWindow < 0 {
+		return fmt.Errorf("context_window must not be negative")
+	}
+	if c.Temperature != nil && *c.Temperature < 0 {
+		return fmt.Errorf("temperature must not be negative")
 	}
 
 	// Reject whitespace in model identifier
@@ -1476,6 +1575,9 @@ type WebToolsConfig struct {
 	GLMSearch   GLMSearchConfig    `yaml:"glm_search,omitempty"                                   json:"glm_search"`
 	BaiduSearch BaiduSearchConfig  `yaml:"baidu_search,omitempty"                                 json:"baidu_search"`
 	Provider    string             `yaml:"-"                                                      json:"provider,omitempty" env:"PICOCLAW_TOOLS_WEB_PROVIDER"`
+	// MultiConcurrency limits how many ready providers are queried at once when
+	// Provider is "multi". Non-positive values use the default.
+	MultiConcurrency int `yaml:"-" json:"multi_concurrency,omitempty" env:"PICOCLAW_TOOLS_WEB_MULTI_CONCURRENCY"`
 	// PreferNative controls whether to use provider-native web search when
 	// the active LLM supports it (e.g. OpenAI web_search_preview). When true,
 	// the client-side web_search tool is hidden to avoid duplicate search surfaces,
@@ -1500,21 +1602,109 @@ type CronToolsConfig struct {
 
 // ExecConfig configures shell command execution.
 //
-// EnableDenyPatterns only disables the optional built-in default deny set;
-// hardline patterns and CustomDenyPatterns still apply when it is false.
+// EnableDenyPatterns disables the optional built-in guard set: the Unix
+// shell-construct deny patterns and the AST risk classifier. Hardline patterns
+// and CustomDenyPatterns still apply when it is false.
 type ExecConfig struct {
 	ToolConfig          `         envPrefix:"PICOCLAW_TOOLS_EXEC_"`
 	EnableDenyPatterns  bool     `                                 json:"enable_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
 	AllowRemote         bool     `                                 json:"allow_remote"          env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
 	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
 	CustomAllowPatterns []string `                                 json:"custom_allow_patterns" env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
-	TimeoutSeconds      int      `                                 json:"timeout_seconds"       env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (60s)
+	TimeoutSeconds      int      `                                 json:"timeout_seconds"       env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
 	MaxOutputChars      int      `                                 json:"max_output_chars"      env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
+
+	// RiskThreshold is the highest risk level allowed when the built-in
+	// dangerous-command guard is enabled: low, medium, high or critical.
+	// Empty means medium.
+	RiskThreshold string `json:"risk_threshold,omitempty" env:"PICOCLAW_TOOLS_EXEC_RISK_THRESHOLD"`
+	// UnknownCommandPolicy controls commands the AST risk classifier cannot
+	// resolve: "ask" (default) requests approval from the originating user,
+	// "allow" runs them without approval, and "block" rejects them. The
+	// classifier must be active (enable_deny_patterns=true, non-Windows).
+	UnknownCommandPolicy string `json:"unknown_command_policy,omitempty" env:"PICOCLAW_TOOLS_EXEC_UNKNOWN_COMMAND_POLICY"`
+	// ApprovalTimeoutSeconds is how long an unknown-command approval prompt
+	// waits for the user before the command is denied. It overrides
+	// hooks.defaults.approval_timeout_ms for this prompt. 0 means 300s.
+	ApprovalTimeoutSeconds int `json:"approval_timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_EXEC_APPROVAL_TIMEOUT_SECONDS"`
+	// EnvSet lists variables always injected into exec child processes. Values
+	// are trusted configuration and override inherited variables, including
+	// PATH. It is not exposed as a tool argument; JSON only.
+	EnvSet map[string]string `json:"env_set,omitempty" yaml:"-" env:"-"`
+	// EnvAllowlist extends the built-in allowlist with additional parent
+	// variable names inherited by exec child processes. Use explicit names,
+	// never wildcards: allowlisting a secret exposes it to every command.
+	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"-" env:"PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST"`
 }
+
+// DefaultExecTimeoutSeconds is the foreground command timeout used when
+// tools.exec.timeout_seconds is unset or zero.
+const DefaultExecTimeoutSeconds = 180
+
+// DefaultExecApprovalTimeoutSeconds is how long an unknown-command approval
+// prompt waits when tools.exec.approval_timeout_seconds is unset or zero.
+const DefaultExecApprovalTimeoutSeconds = 300
+
+// MaxExecForegroundTimeoutSeconds caps a single foreground exec invocation.
+// Requests above the cap are promoted to a tracked background session.
+const MaxExecForegroundTimeoutSeconds = 600
 
 // DefaultExecMaxOutputChars bounds foreground exec output before it is
 // truncated to a head+tail window with an omission notice.
 const DefaultExecMaxOutputChars = 50000
+
+// Unknown command policies. They control commands the AST risk classifier
+// cannot map to a known command: dynamic command names, opaque shells, and
+// unparseable input.
+const (
+	// ExecUnknownCommandAsk requests approval from the originating user. When
+	// no interactive user is available, the command is denied.
+	ExecUnknownCommandAsk = "ask"
+	// ExecUnknownCommandAllow runs unknown commands without approval.
+	ExecUnknownCommandAllow = "allow"
+	// ExecUnknownCommandBlock rejects unknown commands without asking.
+	ExecUnknownCommandBlock = "block"
+)
+
+// ParseExecUnknownCommandPolicy validates and normalizes an unknown-command
+// policy. An empty value means ask.
+func ParseExecUnknownCommandPolicy(value string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", ExecUnknownCommandAsk:
+		return ExecUnknownCommandAsk, nil
+	case ExecUnknownCommandAllow:
+		return ExecUnknownCommandAllow, nil
+	case ExecUnknownCommandBlock:
+		return ExecUnknownCommandBlock, nil
+	default:
+		return ExecUnknownCommandAsk, fmt.Errorf(
+			"unknown command policy %q, must be one of: ask, allow, block", value,
+		)
+	}
+}
+
+// GetUnknownCommandPolicy returns the normalized policy, defaulting to ask.
+func (c ExecConfig) GetUnknownCommandPolicy() string {
+	policy, err := ParseExecUnknownCommandPolicy(c.UnknownCommandPolicy)
+	if err != nil {
+		return ExecUnknownCommandAsk
+	}
+	return policy
+}
+
+func (c ExecConfig) GetTimeoutSeconds() int {
+	if c.TimeoutSeconds > 0 {
+		return c.TimeoutSeconds
+	}
+	return DefaultExecTimeoutSeconds
+}
+
+func (c ExecConfig) GetApprovalTimeoutSeconds() int {
+	if c.ApprovalTimeoutSeconds > 0 {
+		return c.ApprovalTimeoutSeconds
+	}
+	return DefaultExecApprovalTimeoutSeconds
+}
 
 func (c ExecConfig) GetMaxOutputChars() int {
 	if c.MaxOutputChars > 0 {
@@ -2378,6 +2568,9 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 				MaxTokensField:      m.MaxTokensField,
 				RequestTimeout:      m.RequestTimeout,
 				ProviderSort:        m.ProviderSort,
+				MaxTokens:           m.MaxTokens,
+				Temperature:         m.Temperature,
+				ContextWindow:       m.ContextWindow,
 				ThinkingLevel:       m.ThinkingLevel,
 				ToolSchemaTransform: m.ToolSchemaTransform,
 				Streaming:           m.Streaming,
@@ -2407,6 +2600,9 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			MaxTokensField:      m.MaxTokensField,
 			RequestTimeout:      m.RequestTimeout,
 			ProviderSort:        m.ProviderSort,
+			MaxTokens:           m.MaxTokens,
+			Temperature:         m.Temperature,
+			ContextWindow:       m.ContextWindow,
 			ThinkingLevel:       m.ThinkingLevel,
 			ToolSchemaTransform: m.ToolSchemaTransform,
 			Streaming:           m.Streaming,

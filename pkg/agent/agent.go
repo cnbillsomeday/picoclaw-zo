@@ -53,6 +53,9 @@ type AgentLoop struct {
 	stopCh         chan struct{}
 	stopOnce       sync.Once
 	contextManager ContextManager
+	// usageAnchors keeps the last provider-reported prompt size per session so
+	// compaction can use real usage instead of re-estimating history.
+	usageAnchors   *usageAnchorStore
 	fallback       *providers.FallbackChain
 	channelManager interfaces.ChannelManager
 	mediaStore     media.MediaStore
@@ -70,7 +73,10 @@ type AgentLoop struct {
 	pendingSkills  sync.Map
 	voiceModes     sync.Map
 	pendingStops   sync.Map
-	mu             sync.RWMutex
+	// pendingExecApprovals maps approval tokens to the user waiting for an
+	// answer when exec cannot classify a command.
+	pendingExecApprovals sync.Map
+	mu                   sync.RWMutex
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
@@ -141,11 +147,18 @@ const (
 	providerReloadGracePeriod  = 30 * time.Second
 	metadataKeyMessageKind     = "message_kind"
 	metadataKeyToolCalls       = "tool_calls"
+	metadataKeyToolCallID      = "tool_call_id"
 	metadataKeyOutboundKind    = "outbound_kind"
 	messageKindThought         = "thought"
 	messageKindToolFeedback    = "tool_feedback"
 	messageKindToolCalls       = "tool_calls"
+	messageKindToolResult      = "tool_result"
+	messageKindApproval        = "approval"
 	outboundKindFinal          = "final"
+	metadataKeyApprovalToken   = "approval_token"
+	metadataKeyApprovalCommand = "approval_command"
+	metadataKeyApprovalReason  = "approval_reason"
+	metadataKeyApprovalExpires = "approval_expires_at"
 	metadataKeyAccountID       = "account_id"
 	metadataKeyGuildID         = "guild_id"
 	metadataKeyTeamID          = "team_id"
@@ -220,6 +233,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 		case msg, ok := <-al.bus.InboundChan():
 			if !ok {
 				return nil
+			}
+
+			// Approval replies must be consumed before steering and routing:
+			// the turn that asked is still blocked inside the approval hook.
+			if al.tryHandleExecApproval(ctx, msg) {
+				continue
 			}
 
 			// Resolve the session key for this message
@@ -355,7 +374,14 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 						return
 					}
 					if continued != "" {
-						al.PublishResponseIfNeeded(ctx, target.Channel, target.ChatID, target.SessionKey, continued)
+						al.PublishResponseForInbound(
+							ctx,
+							&m.Context,
+							target.Channel,
+							target.ChatID,
+							target.SessionKey,
+							continued,
+						)
 					}
 					return
 				}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -32,6 +33,10 @@ func (al *AgentLoop) handleCommand(
 		return "", false
 	}
 
+	if !al.commandsEnabledForChannel(msg.Channel) {
+		return commandsDisabledReply, true
+	}
+
 	if matched, handled, reply := al.applyExplicitSkillCommand(msg.Content, agent, opts); matched {
 		return reply, handled
 	}
@@ -51,7 +56,7 @@ func (al *AgentLoop) handleCommand(
 		return "", false
 	}
 
-	rt := al.buildCommandsRuntime(ctx, agent, opts)
+	rt := al.buildCommandsRuntime(ctx, agent, opts, msg.Channel)
 	executor := commands.NewExecutor(al.cmdRegistry, rt)
 
 	var commandReply string
@@ -78,6 +83,20 @@ func (al *AgentLoop) handleCommand(
 	default: // OutcomePassthrough — let the message fall through to LLM
 		return "", false
 	}
+}
+
+const commandsDisabledReply = "Commands are disabled for this channel."
+
+func (al *AgentLoop) commandsEnabledForChannel(channel string) bool {
+	cfg := al.GetConfig()
+	if cfg == nil {
+		return true
+	}
+	channelCfg := cfg.Channels.GetForInbound(channel)
+	if channelCfg == nil {
+		return true
+	}
+	return channelCfg.CommandsAreEnabled()
 }
 
 // expandCustomCommand rewrites a user-defined prompt command into its expanded
@@ -178,18 +197,21 @@ func (al *AgentLoop) resolveCustomCommand(
 
 // commandDefinitions returns built-in commands plus custom command metadata for
 // help output and command palettes.
-func (al *AgentLoop) commandDefinitions(agent *AgentInstance) []commands.Definition {
+func (al *AgentLoop) commandDefinitions(agent *AgentInstance, channel string) []commands.Definition {
+	if !al.commandsEnabledForChannel(channel) {
+		return nil
+	}
 	defs := commands.BuiltinDefinitions()
 	if al.cmdRegistry != nil {
 		defs = al.cmdRegistry.Definitions()
 	}
-	if agent == nil || strings.TrimSpace(agent.Workspace) == "" {
-		return defs
+	if agent != nil && strings.TrimSpace(agent.Workspace) != "" {
+		defs = commands.MergeCustomCommandDefinitions(
+			defs,
+			commands.LoadCustomCommands(agent.Workspace),
+		)
 	}
-	return commands.MergeCustomCommandDefinitions(
-		defs,
-		commands.LoadCustomCommands(agent.Workspace),
-	)
+	return defs
 }
 
 func (al *AgentLoop) applyExplicitSkillCommand(
@@ -255,6 +277,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 	ctx context.Context,
 	agent *AgentInstance,
 	opts *processOptions,
+	channel string,
 ) *commands.Runtime {
 	normalizeProcessOptionsInPlace(opts)
 
@@ -265,7 +288,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 		VoiceMode:    al.voiceMode(opts.Dispatch.SessionKey),
 		ListAgentIDs: registry.ListAgentIDs,
 		ListDefinitions: func() []commands.Definition {
-			return al.commandDefinitions(agent)
+			return al.commandDefinitions(agent, channel)
 		},
 		ListMCPServers: func(ctx context.Context) []commands.MCPServerInfo {
 			if cfg == nil {
@@ -559,6 +582,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err := al.contextManager.Clear(ctx, opts.SessionKey); err != nil {
 				return err
 			}
+			al.clearUsageAnchor(agent.ID, opts.SessionKey)
 			if tool, ok := agent.Tools.Get("todo"); ok {
 				if todo, ok := tool.(*tools.TodoTool); ok {
 					todo.ClearSession(agent.ID, opts.SessionKey)
@@ -577,6 +601,12 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if opts == nil {
 				return commands.CompactOutcome{}, fmt.Errorf("process options not available")
 			}
+			// Manual compaction runs outside the normal turn context, so the
+			// channel and chat come from the dispatch request. This keeps the
+			// Web UI compaction indicator working for /compact too.
+			channel := opts.Dispatch.Channel()
+			chatID := opts.Dispatch.ChatID()
+			al.notifyCompactionStateForTarget(channel, chatID, channels.CompactionStateRunning)
 			// Same as /clear: the owning agent must be resolvable from the session.
 			ensureSessionMetadata(
 				agent.Sessions,
@@ -586,6 +616,13 @@ func (al *AgentLoop) buildCommandsRuntime(
 			)
 			before, _ := al.currentContextUsage(agent, opts.SessionKey)
 			outcome := &CompactOutcome{}
+			defer func() {
+				state := channels.CompactionStateIdle
+				if outcome.Compacted {
+					state = channels.CompactionStateCompleted
+				}
+				al.notifyCompactionStateForTarget(channel, chatID, state)
+			}()
 			if before != nil {
 				outcome.TokensBefore = before.HistoryTokens
 			}
@@ -598,6 +635,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 				Force:              force,
 				Outcome:            outcome,
 			})
+			if err == nil {
+				al.invalidateUsageAnchor(agent.ID, opts.SessionKey)
+			}
 			after, _ := al.currentContextUsage(agent, opts.SessionKey)
 			if after != nil {
 				outcome.TokensAfter = after.HistoryTokens

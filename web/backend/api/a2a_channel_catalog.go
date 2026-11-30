@@ -4,6 +4,6 @@ package api
 // upstream channel list. The matching secret field lets the UI show whether a
 // token is configured without exposing it.
 func init() {
-	channelCatalog = append(channelCatalog, channelCatalogItem{Name: "a2a", ConfigKey: "a2a"})
-	channelSecretFieldMap["a2a"] = []string{"token"}
+	channelCatalog = append(channelCatalog, channelCatalogItem{Name: "a2achat", ConfigKey: "a2achat"})
+	channelSecretFieldMap["a2achat"] = []string{"token"}
 }

@@ -414,6 +414,104 @@ func TestPublishResponseIfNeeded_DismissesToolFeedbackWhenMessageToolAlreadySent
 	}
 }
 
+func TestPublishResponseForInbound_AlwaysPublishesAfterMessageTool(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	defaultAgent := al.registry.GetDefaultAgent()
+	if defaultAgent == nil {
+		t.Fatal("expected default agent")
+	}
+	mt := integrationtools.NewMessageTool()
+	mt.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		return nil
+	})
+	defaultAgent.Tools.Register(mt)
+
+	result := mt.Execute(
+		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		map[string]any{
+			"content": "working on it",
+			"channel": "telegram",
+			"chat_id": "-100123",
+		},
+	)
+	if result == nil || result.IsError {
+		t.Fatalf("message tool execute failed: %+v", result)
+	}
+
+	inbound := &bus.InboundContext{
+		Channel:   "telegram",
+		ChatID:    "-100123",
+		MessageID: "42",
+	}
+	if !al.PublishResponseForInbound(
+		context.Background(),
+		inbound,
+		"telegram",
+		"-100123",
+		"session-1",
+		"final reply",
+	) {
+		t.Fatal("PublishResponseForInbound returned false")
+	}
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != "final reply" {
+			t.Fatalf("outbound content = %q, want final reply", outbound.Content)
+		}
+		if outbound.Context.ReplyToMessageID != "42" {
+			t.Fatalf("ReplyToMessageID = %q, want 42", outbound.Context.ReplyToMessageID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected final response to be published")
+	}
+}
+
+func TestPublishResponseIfNeeded_StillSuppressesDuplicateFinal(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	defaultAgent := al.registry.GetDefaultAgent()
+	if defaultAgent == nil {
+		t.Fatal("expected default agent")
+	}
+	mt := integrationtools.NewMessageTool()
+	mt.SetSendCallback(func(
+		ctx context.Context,
+		channel, chatID, content, replyToMessageID string,
+		mediaParts []bus.MediaPart,
+	) error {
+		return nil
+	})
+	defaultAgent.Tools.Register(mt)
+
+	result := mt.Execute(
+		tools.WithToolSessionContext(context.Background(), "main", "session-1", nil),
+		map[string]any{
+			"content": "already delivered",
+			"channel": "telegram",
+			"chat_id": "-100123",
+		},
+	)
+	if result == nil || result.IsError {
+		t.Fatalf("message tool execute failed: %+v", result)
+	}
+
+	al.PublishResponseIfNeeded(context.Background(), "telegram", "-100123", "session-1", "duplicate reply")
+
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		t.Fatalf("unexpected outbound after message tool delivery: %q", outbound.Content)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestPublishResponseIfNeeded_MarksFinalOutbound(t *testing.T) {
 	al, _, msgBus, provider, cleanup := newTestAgentLoop(t)
 	defer cleanup()
@@ -482,6 +580,30 @@ func TestPublishResponseIfNeeded_IncludesMatchingAssistantUsage(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected final outbound")
+	}
+}
+
+func TestTokenUsageFromProvidersPreservesTurnTiming(t *testing.T) {
+	got := tokenUsageFromProviders(&providers.UsageInfo{
+		PromptTokens:     100,
+		CompletionTokens: 50,
+		TotalTokens:      150,
+		DurationMS:       48_300,
+		ElapsedMS:        85_000,
+		ToolDurationMS:   36_000,
+		AverageTTFTMS:    2000,
+	})
+	want := bus.TokenUsage{
+		InputTokens:    100,
+		OutputTokens:   50,
+		TotalTokens:    150,
+		DurationMS:     48_300,
+		ElapsedMS:      85_000,
+		ToolDurationMS: 36_000,
+		AverageTTFTMS:  2000,
+	}
+	if got == nil || *got != want {
+		t.Fatalf("tokenUsageFromProviders() = %+v, want %+v", got, want)
 	}
 }
 
@@ -2343,6 +2465,19 @@ func TestToolFeedbackArgsPreview_UsesJSONAndTruncates(t *testing.T) {
 	want := "{\n  \"limit\": 42,\n  \"path\": \"README.md\"\n}"
 	if got != want {
 		t.Fatalf("toolFeedbackArgsPreview() = %q, want %q", got, want)
+	}
+}
+
+func TestToolFeedbackArgsPreview_DoesNotHTMLEscapeJSON(t *testing.T) {
+	got := toolFeedbackArgsPreview(map[string]any{
+		"command": "ls -d */ 2>/dev/null; true && echo done",
+	}, 512)
+	want := "{\n  \"command\": \"ls -d */ 2>/dev/null; true && echo done\"\n}"
+	if got != want {
+		t.Fatalf("toolFeedbackArgsPreview() = %q, want %q", got, want)
+	}
+	if strings.Contains(got, `\u003c`) || strings.Contains(got, `\u003e`) || strings.Contains(got, `\u0026`) {
+		t.Fatalf("toolFeedbackArgsPreview() = %q, want no HTML-escaped runes", got)
 	}
 }
 
@@ -4311,9 +4446,10 @@ func TestAgentLoop_ContextExhaustionRetry(t *testing.T) {
 		t.Errorf("Expected 'Recovered from context error', got '%s'", response)
 	}
 
-	// We expect 2 calls: 1st failed, 2nd succeeded
-	if provider.currentCall != 2 {
-		t.Errorf("Expected 2 calls (1 fail + 1 success), got %d", provider.currentCall)
+	// We expect 3 calls: the failed call, the summarization call that
+	// recovers context without dropping turns, and the successful retry.
+	if provider.currentCall != 3 {
+		t.Errorf("Expected 3 calls (1 fail + 1 summary + 1 success), got %d", provider.currentCall)
 	}
 
 	// Check final history length
@@ -5494,7 +5630,7 @@ func TestPruneIgnoresBudgetNoticeLength(t *testing.T) {
 		{Role: "tool", Content: long + notice},  // genuinely bulky: still pruned
 		{Role: "tool", Content: long},
 	}
-	if !pruneToolResultsBefore(history, len(history)) {
+	if !pruneToolResultsBefore(history, len(history), "") {
 		t.Fatal("expected the bulky results to be pruned")
 	}
 	if history[0].Content != short+notice {
@@ -6480,9 +6616,9 @@ func TestRun_PicoPublishesAssistantContentDuringToolCallsWithoutFinalDuplicate(t
 		t.Fatalf("PublishInbound() error = %v", err)
 	}
 
-	outputs := make([]bus.OutboundMessage, 0, 3)
+	outputs := make([]bus.OutboundMessage, 0, 4)
 	deadline := time.After(2 * time.Second)
-	for len(outputs) < 3 {
+	for len(outputs) < 4 {
 		select {
 		case outbound := <-msgBus.OutboundChan():
 			outputs = append(outputs, outbound)
@@ -6500,8 +6636,14 @@ func TestRun_PicoPublishesAssistantContentDuringToolCallsWithoutFinalDuplicate(t
 	if !strings.Contains(outputs[1].Context.Raw[metadataKeyToolCalls], "tool_limit_test_tool") {
 		t.Fatalf("second outbound tool_calls = %q, want tool name", outputs[1].Context.Raw[metadataKeyToolCalls])
 	}
-	if outputs[2].Content != "final model text" {
-		t.Fatalf("third outbound content = %q, want %q", outputs[2].Content, "final model text")
+	if outputs[2].Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
+		t.Fatalf("third outbound = %+v, want tool_result message", outputs[2])
+	}
+	if outputs[2].Content != "tool limit test result" {
+		t.Fatalf("third outbound content = %q, want tool result", outputs[2].Content)
+	}
+	if outputs[3].Content != "final model text" {
+		t.Fatalf("fourth outbound content = %q, want %q", outputs[3].Content, "final model text")
 	}
 
 	runCancel()
@@ -6618,7 +6760,7 @@ func TestRun_PicoToolFeedbackSuppressesDuplicateInterimAssistantContent(t *testi
 
 	outputs := make([]bus.OutboundMessage, 0, 3)
 	deadline := time.After(2 * time.Second)
-	for len(outputs) < 2 {
+	for len(outputs) < 3 {
 		select {
 		case outbound := <-msgBus.OutboundChan():
 			outputs = append(outputs, outbound)
@@ -6636,8 +6778,14 @@ func TestRun_PicoToolFeedbackSuppressesDuplicateInterimAssistantContent(t *testi
 	if !strings.Contains(outputs[0].Context.Raw[metadataKeyToolCalls], "tool_limit_test_tool") {
 		t.Fatalf("first outbound tool_calls = %q, want tool name", outputs[0].Context.Raw[metadataKeyToolCalls])
 	}
-	if outputs[1].Content != "final model text" {
-		t.Fatalf("second outbound content = %q, want %q", outputs[1].Content, "final model text")
+	if outputs[1].Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
+		t.Fatalf("second outbound = %+v, want tool_result message", outputs[1])
+	}
+	if outputs[1].Content != "tool limit test result" {
+		t.Fatalf("second outbound content = %q, want tool result", outputs[1].Content)
+	}
+	if outputs[2].Content != "final model text" {
+		t.Fatalf("third outbound content = %q, want %q", outputs[2].Content, "final model text")
 	}
 
 	runCancel()

@@ -712,6 +712,173 @@ func TestWebTool_WebFetch_HTMLExtraction(t *testing.T) {
 	}
 }
 
+// TestWebTool_WebFetch_LocalExtraction verifies that HTML goes through the
+// built-in lightweight parser, keeps article content, drops semantic page
+// boilerplate, and falls back to plaintext when Markdown is empty.
+func TestWebTool_WebFetch_LocalExtraction(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	articleBody := strings.Repeat("The article body explains the offer in ordinary prose. ", 12)
+	articlePage := `<html><body><nav><p>Navigation noise</p></nav>` +
+		`<div class="advert">Buy now noise</div><article>` +
+		`<h2>Readable article title</h2><p>` + articleBody + `</p>` +
+		`<p>Second paragraph with more useful details for the reader.</p>` +
+		`</article></body></html>`
+	navOnlyPage := `<html><body><nav><p>` +
+		strings.Repeat("Navigation fallback text with enough ordinary prose for extraction. ", 10) +
+		`</p></nav></body></html>`
+
+	tests := []struct {
+		name          string
+		body          string
+		format        string
+		wantExtractor string
+		wantText      string
+		wantAbsent    string
+	}{
+		{
+			name:          "markdown keeps article content",
+			body:          articlePage,
+			format:        "markdown",
+			wantExtractor: "markdown",
+			wantText:      "Readable article title",
+			wantAbsent:    "Navigation noise",
+		},
+		{
+			name:          "plaintext mode returns full-page text",
+			body:          articlePage,
+			format:        "plaintext",
+			wantExtractor: "text",
+			wantText:      "The article body explains the offer",
+		},
+		{
+			name:          "empty markdown falls back to full-page plaintext",
+			body:          navOnlyPage,
+			format:        "markdown",
+			wantExtractor: "text",
+			wantText:      "Navigation fallback text",
+		},
+		{
+			name: "preserves server-rendered noscript and aside content",
+			body: `<html><body><noscript><h2>Server fallback title</h2>` +
+				`<p>Server-rendered fallback body.</p></noscript>` +
+				`<aside><h2>Useful details</h2><p>Sidebar information.</p></aside>` +
+				`</body></html>`,
+			format:        "markdown",
+			wantExtractor: "markdown",
+			wantText:      "Server fallback title",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			tool, err := NewWebFetchTool(50000, tt.format, testFetchLimit)
+			if err != nil {
+				t.Fatalf("failed to create web fetch tool: %v", err)
+			}
+
+			result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+			if result.IsError {
+				t.Fatalf("expected success, got %q", result.ForLLM)
+			}
+
+			var envelope struct {
+				Status    int    `json:"status"`
+				Extractor string `json:"extractor"`
+				Text      string `json:"text"`
+			}
+			if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
+				t.Fatalf("failed to decode result: %v", err)
+			}
+			if envelope.Status != http.StatusOK {
+				t.Errorf("status = %d, want %d", envelope.Status, http.StatusOK)
+			}
+			if envelope.Extractor != tt.wantExtractor {
+				t.Errorf("extractor = %q, want %q", envelope.Extractor, tt.wantExtractor)
+			}
+			if !strings.Contains(envelope.Text, tt.wantText) {
+				t.Errorf("text = %q, want it to contain %q", envelope.Text, tt.wantText)
+			}
+			if tt.wantAbsent != "" && strings.Contains(envelope.Text, tt.wantAbsent) {
+				t.Errorf("text = %q, want it not to contain %q", envelope.Text, tt.wantAbsent)
+			}
+		})
+	}
+}
+
+func TestWebTool_WebFetch_NoReadableContent(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`<html><body><script>window.app = {};</script><style>body{}</style></body></html>`))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, "markdown", testFetchLimit)
+	if err != nil {
+		t.Fatalf("failed to create web fetch tool: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if !result.IsError {
+		t.Fatalf("expected an error for a page without readable content, got %q", result.ForLLM)
+	}
+	if !strings.Contains(result.ForLLM, noReadableContentMessage) {
+		t.Errorf("error = %q, want it to contain %q", result.ForLLM, noReadableContentMessage)
+	}
+}
+
+func TestWebTool_WebFetch_XHTMLContentType(t *testing.T) {
+	withPrivateWebFetchHostsAllowed(t)
+
+	articleBody := strings.Repeat("XHTML article content with enough ordinary prose for extraction. ", 12)
+	body := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<html xmlns="http://www.w3.org/1999/xhtml"><body><article>` +
+		`<h2>XHTML article title</h2><p>` + articleBody + `</p>` +
+		`</article></body></html>`
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xhtml+xml; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	tool, err := NewWebFetchTool(50000, "markdown", testFetchLimit)
+	if err != nil {
+		t.Fatalf("failed to create web fetch tool: %v", err)
+	}
+
+	result := tool.Execute(context.Background(), map[string]any{"url": server.URL})
+	if result.IsError {
+		t.Fatalf("expected success, got %q", result.ForLLM)
+	}
+
+	var envelope struct {
+		Extractor string `json:"extractor"`
+		Text      string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(result.ForLLM), &envelope); err != nil {
+		t.Fatalf("failed to decode result: %v", err)
+	}
+	if envelope.Extractor != "markdown" {
+		t.Errorf("extractor = %q, want markdown", envelope.Extractor)
+	}
+	if !strings.Contains(envelope.Text, "XHTML article title") ||
+		!strings.Contains(envelope.Text, "XHTML article content") {
+		t.Errorf("text = %q, want it to contain the XHTML article", envelope.Text)
+	}
+}
+
 // TestWebFetchTool_extractText verifies text extraction preserves newlines
 func TestWebFetchTool_extractText(t *testing.T) {
 	tool := &WebFetchTool{}
@@ -2187,10 +2354,18 @@ func TestWebTool_SogouSearch_Success(t *testing.T) {
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				rec := httptest.NewRecorder()
 				fmt.Fprint(rec, `<html><body>
-<a class=resultLink href="/link?url=https%3A%2F%2Fexample.com%2Fa" id="sogou_vr_0_0">Result A</a>
-<div class="clamp3">Snippet A</div>
-<a class=resultLink href="/link?url=https%3A%2F%2Fexample.com%2Fb" id="sogou_vr_0_1">Result B</a>
-<div class="clamp3">Snippet B</div>
+<div class="results">
+  <div class="reactResult" id="sogou_vr_30010588_1">
+    <a class="title__saTitle_287f" href="/tracking/url">Result A</a>
+    <script type="application/json">{"title":"Result A","url":"https://example.com/a","content":"Snippet <em>A</em> &amp; more","date":"2026-11-27"}</script>
+  </div>
+  <div class="reactResult" id="sogou_vr_30010582_1">
+    <a class="title__saTitle_287f" href="/tracking/url">Result B</a>
+    <script type="application/json">{"title":"Result B","url":"https://example.com/b","summary":"Snippet B"}</script>
+  </div>
+  <script type="application/json">{"title":"Result A","url":"https://example.com/a","content":"duplicate"}</script>
+  <script type="application/json">{not valid json}</script>
+</div>
 </body></html>`)
 				return rec.Result(), nil
 			}),
@@ -2201,8 +2376,20 @@ func TestWebTool_SogouSearch_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Search() error: %v", err)
 	}
-	if !strings.Contains(out, "via Sogou") || !strings.Contains(out, "https://example.com/a") {
-		t.Fatalf("unexpected output: %s", out)
+	for _, want := range []string{
+		"via Sogou",
+		"https://example.com/a",
+		"https://example.com/b",
+		"Snippet A & more",
+		"Snippet B",
+		"2026-11-27",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, "https://example.com/a"); got != 1 {
+		t.Fatalf("URL occurrence count = %d, want 1:\n%s", got, out)
 	}
 }
 
@@ -3069,6 +3256,31 @@ func TestWebTool_WebFetch_PerCallMaxCharsFloor(t *testing.T) {
 	// A configured budget below the floor still wins: maxChars may only lower it.
 	if text = fetch(t, 1000, 100); len(text) > 1100 {
 		t.Fatalf("expected the configured 1000-char cap, got %d", len(text))
+	}
+}
+
+func TestIsHTMLContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mediaType string
+		body      string
+		want      bool
+	}{
+		{"text html", "text/html", "", true},
+		{"xhtml", "application/xhtml+xml", "", true},
+		{"xml", "application/xml", "", true},
+		{"text xml", "text/xml", "", true},
+		{"uppercase", "TEXT/HTML", "", true},
+		{"json", "application/json", "<html>", false},
+		{"plain text", "text/plain", "<html>", false},
+		{"missing type html body", "", "<!doctype html><html>", true},
+		{"missing type plain body", "", "hello", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isHTMLContentType(tc.mediaType, tc.body); got != tc.want {
+				t.Errorf("isHTMLContentType(%q, %q) = %v, want %v", tc.mediaType, tc.body, got, tc.want)
+			}
+		})
 	}
 }
 

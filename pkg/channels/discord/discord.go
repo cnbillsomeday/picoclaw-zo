@@ -98,7 +98,11 @@ func NewDiscordChannel(
 	if err := applyDiscordProxy(session, cfg.Proxy); err != nil {
 		return nil, err
 	}
-	base := channels.NewBaseChannel("discord", cfg, bus, bc.AllowFrom,
+	channelName := bc.Name()
+	if channelName == "" {
+		channelName = "discord"
+	}
+	base := channels.NewBaseChannel(channelName, cfg, bus, bc.AllowFrom,
 		channels.WithMaxMessageLength(2000),
 		channels.WithGroupTrigger(bc.GroupTrigger),
 		channels.WithReasoningChannelID(bc.ReasoningChannelID),
@@ -544,8 +548,31 @@ func appendContent(content, suffix string) string {
 	return content + "\n" + suffix
 }
 
+func (c *DiscordChannel) shouldRespondInGuildChannel(
+	channelID string,
+	isMentioned bool,
+	content string,
+) (bool, string) {
+	if c.config != nil && len(c.config.ChannelIDs) > 0 {
+		allowed := false
+		for _, id := range c.config.ChannelIDs {
+			if strings.TrimSpace(id) == channelID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false, content
+		}
+	}
+	return c.ShouldRespondInGroup(isMentioned, content)
+}
+
 func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 	if m == nil || m.Author == nil {
+		return
+	}
+	if m.GuildID == "" && c.config != nil && !c.config.DMAllowed() {
 		return
 	}
 
@@ -591,10 +618,12 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 			}
 		}
 		content = c.stripBotMention(content)
-		respond, cleaned := c.ShouldRespondInGroup(isMentioned, content)
+		respond, cleaned := c.shouldRespondInGuildChannel(m.ChannelID, isMentioned, content)
 		if !respond {
-			logger.DebugCF("discord", "Group message ignored by group trigger", map[string]any{
-				"user_id": m.Author.ID,
+			logger.DebugCF("discord", "Guild message ignored", map[string]any{
+				"user_id":    m.Author.ID,
+				"channel_id": m.ChannelID,
+				"mentioned":  isMentioned,
 			})
 			return
 		}
@@ -602,6 +631,11 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 	} else {
 		// DMs: just strip bot mention without filtering
 		content = c.stripBotMention(content)
+	}
+
+	attachmentsAllowed := c.config == nil || c.config.AttachmentsAllowed()
+	if !attachmentsAllowed && len(m.Attachments) > 0 && content == "" {
+		return
 	}
 
 	// Resolve Discord refs in main content before concatenation to avoid
@@ -624,7 +658,11 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 
 	senderID := m.Author.ID
 
-	mediaPaths := make([]string, 0, len(m.Attachments))
+	attachments := m.Attachments
+	if !attachmentsAllowed {
+		attachments = nil
+	}
+	mediaPaths := make([]string, 0, len(attachments))
 
 	scope := channels.BuildMediaScope("discord", m.ChannelID, m.ID)
 
@@ -644,7 +682,7 @@ func (c *DiscordChannel) handleMessage(s *discordgo.Session, m *discordgo.Messag
 		return localPath // fallback
 	}
 
-	for _, attachment := range m.Attachments {
+	for _, attachment := range attachments {
 		localPath := c.downloadAttachment(attachment.URL, attachment.Filename)
 		if localPath != "" {
 			mediaPaths = append(mediaPaths, storeMedia(localPath, attachment))

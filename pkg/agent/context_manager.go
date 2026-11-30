@@ -92,7 +92,9 @@ type CompactRequest struct {
 
 // ContextTokenReporter is an optional extension implemented by context managers
 // that can report the token size of their stored context independently of the
-// currently assembled prompt.
+// currently assembled prompt. Implementations should calibrate the count to
+// real-token units when they can (seahorse does), so it is comparable with the
+// threshold and with the provider-reported prompt size.
 type ContextTokenReporter interface {
 	ContextTokens(ctx context.Context, sessionKey string) (int, error)
 }
@@ -100,6 +102,33 @@ type ContextTokenReporter interface {
 // ErrNothingToCompact is returned by Compact for a manual request when the
 // history is too short (or already compacted) for anything to be summarized.
 var ErrNothingToCompact = errors.New("nothing to compact")
+
+// ErrCompactionInProgress is returned when another compaction already owns the
+// session. Callers must treat it as transient, not as a failed attempt.
+var ErrCompactionInProgress = errors.New("a summarization is already in progress")
+
+// ErrCompactionThrottled is returned when automatic compaction is skipped
+// because an earlier attempt failed or did not reduce the context below the
+// threshold. Manual compaction bypasses the throttle.
+var ErrCompactionThrottled = errors.New("compaction throttled")
+
+// CompactionHealthOutcome describes one automatic compaction check.
+// Attempted is false when the prompt was already below the threshold; Effective
+// then tells the manager that any stale backoff state can be cleared.
+type CompactionHealthOutcome struct {
+	// AgentID scopes the health state to the agent that owns the session.
+	AgentID      string
+	Attempted    bool
+	Effective    bool
+	PromptTokens int
+	Threshold    int
+}
+
+// CompactionHealthReporter is an optional extension implemented by context
+// managers that throttle repeated ineffective or failing automatic compactions.
+type CompactionHealthReporter interface {
+	RecordCompactionHealth(ctx context.Context, sessionKey string, outcome CompactionHealthOutcome)
+}
 
 // IngestRequest is the input to Ingest.
 type IngestRequest struct {

@@ -41,6 +41,11 @@ const (
 	providerReloadTimeout   = 30 * time.Second
 	gracefulShutdownTimeout = 15 * time.Second
 
+	// configWatcherPollInterval is deliberately coarse: hot reload is opt-in
+	// and a one-minute check keeps an idle low-power gateway from waking every
+	// two seconds just to stat the config file.
+	configWatcherPollInterval = time.Minute
+
 	logPath   = "logs"
 	panicFile = "gateway_panic.log"
 	logFile   = "gateway.log"
@@ -204,9 +209,7 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 		return fmt.Errorf("error creating provider: %w", err)
 	}
 
-	if modelID != "" {
-		cfg.Agents.Defaults.ModelName = modelID
-	}
+	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	msgBus := bus.NewMessageBus()
 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
@@ -265,7 +268,7 @@ func Run(debug bool, homePath, configPath string, allowEmptyStartup bool) (runEr
 	stopWatch := func() {}
 	if cfg.Gateway.HotReload {
 		configReloadChan, stopWatch = setupConfigWatcherPolling(
-			configPath, debug, cfg.Power.ScalePollInterval(2*time.Second),
+			configPath, debug, cfg.Power.ScalePollInterval(configWatcherPollInterval),
 		)
 		logger.Info("Config hot reload enabled")
 	}
@@ -641,9 +644,7 @@ func handleConfigReload(
 		return fmt.Errorf("error creating new provider: %w", err)
 	}
 
-	if newModelID != "" {
-		newCfg.Agents.Defaults.ModelName = newModelID
-	}
+	newCfg.Agents.Defaults.ModelName = providers.DefaultModelRef(newCfg, newModelID)
 
 	reloadCtx, reloadCancel := context.WithTimeout(context.Background(), providerReloadTimeout)
 	defer reloadCancel()
@@ -808,7 +809,7 @@ func setupConfigWatcherPolling(configPath string, debug bool, interval time.Dura
 		}
 
 		if interval <= 0 {
-			interval = 2 * time.Second
+			interval = configWatcherPollInterval
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()

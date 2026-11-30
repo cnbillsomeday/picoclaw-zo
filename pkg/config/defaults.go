@@ -38,6 +38,8 @@ func DefaultConfig() *Config {
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
 				MaxParallelToolCalls:      4,
+				MaxBootstrapChars:         DefaultMaxBootstrapChars,
+				MaxBootstrapTotalChars:    DefaultMaxBootstrapTotalChars,
 				ToolFeedback: ToolFeedbackConfig{
 					Enabled:          false,
 					MaxArgsLength:    300,
@@ -359,11 +361,12 @@ func DefaultConfig() *Config {
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				Provider:        "auto",
-				PreferNative:    true,
-				Proxy:           "",
-				FetchLimitBytes: 10 * 1024 * 1024, // 10MB by default
-				Format:          "plaintext",
+				Provider:         "auto",
+				MultiConcurrency: 3,
+				PreferNative:     true,
+				Proxy:            "",
+				FetchLimitBytes:  10 * 1024 * 1024, // 10MB by default
+				Format:           "plaintext",
 				Brave: BraveConfig{
 					Enabled:    false,
 					MaxResults: 5,
@@ -427,10 +430,13 @@ func DefaultConfig() *Config {
 				ToolConfig: ToolConfig{
 					Enabled: true,
 				},
-				EnableDenyPatterns: true,
-				AllowRemote:        false,
-				TimeoutSeconds:     60,
-				MaxOutputChars:     DefaultExecMaxOutputChars,
+				EnableDenyPatterns:     true,
+				RiskThreshold:          "medium",
+				UnknownCommandPolicy:   ExecUnknownCommandAsk,
+				AllowRemote:            false,
+				TimeoutSeconds:         DefaultExecTimeoutSeconds,
+				MaxOutputChars:         DefaultExecMaxOutputChars,
+				ApprovalTimeoutSeconds: DefaultExecApprovalTimeoutSeconds,
 			},
 			Skills: SkillsToolsConfig{
 				ToolConfig: ToolConfig{
@@ -638,6 +644,21 @@ func defaultChannels() ChannelsConfig {
 				"read_timeout":    60,
 				"max_connections": 100,
 				"streaming":       map[string]any{"enabled": true},
+			},
+		},
+		"a2a": map[string]any{
+			"settings": map[string]any{
+				"host":                  "127.0.0.1",
+				"port":                  9900,
+				"name":                  "PicoClaw",
+				"description":           "",
+				"max_body_bytes":        1 << 20,
+				"rate_limit_per_minute": 60,
+				"max_tasks":             256,
+				"max_concurrent":        4,
+				"task_timeout_seconds":  300,
+				"push_allow_private":    false,
+				"streaming":             map[string]any{"enabled": false},
 			},
 		},
 		"irc": map[string]any{

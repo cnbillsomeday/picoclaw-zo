@@ -323,7 +323,16 @@ func TestAgentLoop_EmitsMinimalTurnEvents(t *testing.T) {
 	if finalMessage.Usage == nil {
 		t.Fatal("expected final message usage to be persisted")
 	}
-	if got, want := *finalMessage.Usage, (providers.UsageInfo{
+	if finalMessage.Usage.ElapsedMS <= 0 {
+		t.Fatalf("final message elapsed = %d, want sealed turn duration", finalMessage.Usage.ElapsedMS)
+	}
+	// The provider call is timed at runtime; zero the measurements so this test
+	// asserts the aggregated counters without depending on wall-clock time.
+	gotUsage := *finalMessage.Usage
+	gotUsage.DurationMS = 0
+	gotUsage.ElapsedMS = 0
+	gotUsage.ToolDurationMS = 0
+	if got, want := gotUsage, (providers.UsageInfo{
 		PromptTokens:     120 + 200,
 		CompletionTokens: 30 + 50,
 		TotalTokens:      150 + 250,
@@ -572,8 +581,15 @@ func TestAgentLoop_EmitsContextCompressEventOnRetry(t *testing.T) {
 	if payload.Reason != ContextCompressReasonRetry {
 		t.Fatalf("expected retry compress reason, got %q", payload.Reason)
 	}
-	if payload.DroppedMessages == 0 {
-		t.Fatal("expected dropped messages to be recorded")
+	if payload.DroppedMessages != 0 || payload.Fallback {
+		t.Fatalf("expected a non-destructive recovery, got dropped=%d fallback=%v",
+			payload.DroppedMessages, payload.Fallback)
+	}
+	if payload.SummarizedMessages == 0 {
+		t.Fatal("expected summarized messages to be recorded")
+	}
+	if payload.Attempts < 2 {
+		t.Fatalf("attempts = %d, want at least 2", payload.Attempts)
 	}
 }
 
@@ -596,6 +612,7 @@ func TestAgentLoop_EmitsSessionSummarizeEvent(t *testing.T) {
 			},
 		},
 	}
+	legacyProtectionOff(&cfg.Agents.Defaults)
 
 	msgBus := bus.NewMessageBus()
 	al := NewAgentLoop(cfg, msgBus, &simpleMockProvider{response: "summary text"})

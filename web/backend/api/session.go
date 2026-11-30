@@ -19,6 +19,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/usage"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -26,12 +27,13 @@ import (
 func (h *Handler) registerSessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions", h.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/search", h.handleSearchSessions)
+	mux.HandleFunc("GET /api/sessions/{id}/usage", h.handleGetSessionUsage)
 	mux.HandleFunc("GET /api/sessions/{id}", h.handleGetSession)
 	mux.HandleFunc("POST /api/sessions/{id}/fork", h.handleForkSession)
 	mux.HandleFunc("DELETE /api/sessions/{id}", h.handleDeleteSession)
 }
 
-// sessionFile mirrors the on-disk session JSON structure from pkg/session.
+// sessionFile mirrors the legacy on-disk session JSON structure (sessions/*.json).
 type sessionFile struct {
 	Key        string              `json:"key"`
 	Messages   []providers.Message `json:"messages"`
@@ -83,7 +85,12 @@ type sessionUsage struct {
 	CacheCreationTokens int     `json:"cache_creation_tokens,omitempty"`
 	CostUSD             float64 `json:"cost_usd,omitempty"`
 	Requests            int     `json:"requests,omitempty"`
+	Turns               int     `json:"turns,omitempty"`
 	ContextTokens       int     `json:"context_tokens,omitempty"`
+	DurationMS          int64   `json:"duration_ms,omitempty"`
+	ElapsedMS           int64   `json:"elapsed_ms,omitempty"`
+	ToolDurationMS      int64   `json:"tool_duration_ms,omitempty"`
+	AverageTTFTMS       int64   `json:"average_ttft_ms,omitempty"`
 }
 
 func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
@@ -102,7 +109,167 @@ func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
 		CostUSD:             usage.CostUSD,
 		Requests:            usage.Requests,
 		ContextTokens:       usage.ContextTokens,
+		DurationMS:          usage.DurationMS,
+		ElapsedMS:           usage.ElapsedMS,
+		ToolDurationMS:      usage.ToolDurationMS,
+		AverageTTFTMS:       usage.AverageTTFTMS,
 	}
+}
+
+// sessionUsageTotals converts a cumulative usage summary into the shape the
+// session API exposes. Cache counters are a subset of the input tokens.
+func sessionUsageTotals(summary usage.Summary) sessionUsage {
+	return sessionUsage{
+		InputTokens:         summary.InputTokens,
+		OutputTokens:        summary.OutputTokens,
+		TotalTokens:         summary.TotalTokens,
+		CacheReadTokens:     summary.CacheReadTokens,
+		CacheCreationTokens: summary.CacheCreationTokens,
+		CostUSD:             summary.CostUSD,
+		Requests:            summary.Requests,
+		Turns:               summary.Turns,
+	}
+}
+
+// sessionContextUsage mirrors the live Pico context_usage payload so a stored
+// session can restore the composer context ring after a reload.
+type sessionContextUsage struct {
+	UsedTokens       int `json:"used_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	CompressAtTokens int `json:"compress_at_tokens"`
+	UsedPercent      int `json:"used_percent"`
+}
+
+// latestSessionContextUsage reconstructs context-window usage from the
+// provider-reported prompt size persisted on the last assistant turn. Live Pico
+// messages carry this data, but without it the composer ring disappeared on
+// reload or when switching conversations.
+func latestSessionContextUsage(cfg *config.Config, messages []providers.Message) *sessionContextUsage {
+	if cfg == nil {
+		return nil
+	}
+
+	for i := len(messages) - 1; i >= 0; i-- {
+		msgUsage := messages[i].Usage
+		if msgUsage == nil || msgUsage.ContextTokens <= 0 {
+			continue
+		}
+
+		modelName := messages[i].ModelName
+		if modelName == "" {
+			modelName = cfg.Agents.Defaults.GetModelName()
+		}
+		var modelCfg *config.ModelConfig
+		if modelName != "" {
+			if matched, err := cfg.GetModelConfig(modelName); err == nil {
+				modelCfg = matched
+			}
+		}
+
+		contextWindow, maxTokens := sessionContextLimits(cfg, modelCfg)
+		compressAt := contextWindow - maxTokens
+		if compressAt < 0 {
+			compressAt = contextWindow
+		}
+		usedPercent := 0
+		if compressAt > 0 {
+			usedPercent = msgUsage.ContextTokens * 100 / compressAt
+			if usedPercent > 100 {
+				usedPercent = 100
+			}
+		}
+
+		return &sessionContextUsage{
+			UsedTokens:       msgUsage.ContextTokens,
+			TotalTokens:      contextWindow,
+			CompressAtTokens: compressAt,
+			UsedPercent:      usedPercent,
+		}
+	}
+
+	return nil
+}
+
+// sessionContextLimits resolves the effective context window and output reserve
+// for a model, matching pkg/agent resolveContextWindow semantics.
+func sessionContextLimits(cfg *config.Config, modelCfg *config.ModelConfig) (contextWindow, maxTokens int) {
+	if modelCfg != nil {
+		maxTokens = modelCfg.MaxTokens
+	}
+	if maxTokens <= 0 {
+		maxTokens = cfg.Agents.Defaults.MaxTokens
+	}
+	if maxTokens <= 0 {
+		maxTokens = 8192
+	}
+
+	if modelCfg != nil && modelCfg.ContextWindow > 0 {
+		return modelCfg.ContextWindow, maxTokens
+	}
+	if cfg.Agents.Defaults.ContextWindow > 0 {
+		return cfg.Agents.Defaults.ContextWindow, maxTokens
+	}
+	return maxTokens * 4, maxTokens
+}
+
+// usageSummaryFromMessages sums the provider-reported usage persisted on each
+// turn's terminal assistant message. It is the fallback for sessions whose
+// metadata predates the cumulative usage counters.
+func usageSummaryFromMessages(messages []providers.Message) usage.Summary {
+	var summary usage.Summary
+	for _, msg := range messages {
+		if msg.Usage == nil {
+			continue
+		}
+		summary.AddMessage(msg.ModelName, *msg.Usage)
+	}
+	summary.SortModels()
+	return summary
+}
+
+// sessionUsageSummary returns the cumulative usage of a stored session. The
+// metadata counters are authoritative because they also cover turns truncated
+// or cleared from the transcript. Sessions written before counters existed are
+// summed from their messages.
+func (h *Handler) sessionUsageSummary(dir, sessionID string) (usage.Summary, error) {
+	ref, err := h.findPicoJSONLSession(dir, sessionID)
+	if err == nil {
+		metaPath := filepath.Join(dir, sanitizeSessionKey(ref.Key)+".meta.json")
+		meta, metaErr := h.readSessionMeta(metaPath, ref.Key)
+		if metaErr != nil {
+			return usage.Summary{}, metaErr
+		}
+		if meta.UsageTracked {
+			var summary usage.Summary
+			if meta.Usage != nil {
+				summary = *meta.Usage
+			}
+			summary.SortModels()
+			return summary, nil
+		}
+
+		messages, readErr := h.readSessionMessages(
+			filepath.Join(dir, sanitizeSessionKey(ref.Key)+".jsonl"),
+			0,
+		)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return usage.Summary{}, readErr
+		}
+		return usageSummaryFromMessages(messages), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return usage.Summary{}, err
+	}
+
+	legacyRef, legacyErr := h.findLegacyPicoSession(dir, sessionID)
+	if legacyErr != nil {
+		return usage.Summary{}, legacyErr
+	}
+	sess, legacyErr := h.readLegacySession(legacyRef.Path)
+	if legacyErr != nil {
+		return usage.Summary{}, legacyErr
+	}
+	return usageSummaryFromMessages(sess.Messages), nil
 }
 
 type sessionChatAttachment struct {
@@ -641,6 +808,12 @@ func sessionTranscriptMessages(
 	includeThoughts bool,
 ) []sessionChatMessage {
 	transcript := make([]sessionChatMessage, 0, len(messages))
+	toolOutputs := make(map[string][]string)
+	for _, msg := range messages {
+		if msg.Role == "tool" && strings.TrimSpace(msg.ToolCallID) != "" {
+			toolOutputs[msg.ToolCallID] = append(toolOutputs[msg.ToolCallID], msg.Content)
+		}
+	}
 
 	for _, msg := range messages {
 		attachments := sessionAttachments(msg)
@@ -678,6 +851,13 @@ func sessionTranscriptMessages(
 				toolFeedbackMaxArgsLength,
 				msg.CreatedAt,
 			)
+			for i := range toolCallsMsg.ToolCalls {
+				callID := toolCallsMsg.ToolCalls[i].ID
+				if outputs := toolOutputs[callID]; len(outputs) > 0 {
+					toolCallsMsg.ToolCalls[i].Output = outputs[0]
+					toolOutputs[callID] = outputs[1:]
+				}
+			}
 			visibleToolMessages := visibleAssistantToolMessages(msg.ToolCalls, msg.ModelName, msg.CreatedAt)
 
 			// Pico web chat can persist both visible `message` tool output and a
@@ -930,12 +1110,22 @@ func (h *Handler) sessionsDir() (string, error) {
 }
 
 func (h *Handler) sessionRuntimeSettings() (string, int, error) {
+	dir, toolFeedbackMaxArgsLength, _, err := h.sessionRuntimeSettingsWithConfig()
+	return dir, toolFeedbackMaxArgsLength, err
+}
+
+// sessionRuntimeSettingsWithConfig is sessionRuntimeSettings plus the loaded
+// config, so callers that also need model settings avoid loading it twice.
+func (h *Handler) sessionRuntimeSettingsWithConfig() (string, int, *config.Config, error) {
 	cfg, err := config.LoadConfig(h.configPath)
 	if err != nil {
-		return "", 0, err
+		return "", 0, nil, err
 	}
 
-	return resolveSessionsDir(cfg.Agents.Defaults.Workspace), cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength(), nil
+	return resolveSessionsDir(cfg.Agents.Defaults.Workspace),
+		cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength(),
+		cfg,
+		nil
 }
 
 func resolveSessionsDir(workspace string) string {
@@ -1072,7 +1262,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		before = parsed
 	}
 
-	dir, toolFeedbackMaxArgsLength, err := h.sessionRuntimeSettings()
+	dir, toolFeedbackMaxArgsLength, cfg, err := h.sessionRuntimeSettingsWithConfig()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
 		return
@@ -1121,7 +1311,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	page := messages[start:end]
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	response := map[string]any{
 		"id":          sessionID,
 		"messages":    page,
 		"start":       start,
@@ -1131,7 +1321,43 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		"updated":     sess.Updated.Format(time.RFC3339),
 		"forked_from": sess.ForkedFrom,
 		"fork_index":  sess.ForkIndex,
-	})
+	}
+	if contextUsage := latestSessionContextUsage(cfg, sess.Messages); contextUsage != nil {
+		response["context_usage"] = contextUsage
+	}
+	json.NewEncoder(w).Encode(response)
+}
+
+// handleGetSessionUsage returns the cumulative token usage and cost of a
+// session. The totals come from the session's usage counters, so they also
+// cover turns that are no longer part of the transcript.
+//
+//	GET /api/sessions/{id}/usage
+func (h *Handler) handleGetSessionUsage(w http.ResponseWriter, r *http.Request) {
+	sessionID := r.PathValue("id")
+	if sessionID == "" {
+		http.Error(w, "missing session id", http.StatusBadRequest)
+		return
+	}
+
+	dir, _, err := h.sessionRuntimeSettings()
+	if err != nil {
+		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
+		return
+	}
+
+	summary, err := h.sessionUsageSummary(dir, sessionID)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.Error(w, "session not found", http.StatusNotFound)
+		} else {
+			http.Error(w, "failed to read session usage", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(sessionUsageTotals(summary))
 }
 
 func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
