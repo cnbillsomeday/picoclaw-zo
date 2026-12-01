@@ -75,7 +75,7 @@ func NewCronTool(
 
 	var a2aPeers []string
 	if config != nil {
-		if ch := config.Channels.Get("a2achat"); ch != nil && ch.Enabled {
+		if ch := config.Channels.Get("ourchat"); ch != nil && ch.Enabled {
 			var settings struct {
 				AgentSlug string `json:"agent_slug"`
 			}
@@ -782,7 +782,7 @@ func (t *CronTool) ExecuteJob(ctx context.Context, job *cron.CronJob) (string, e
 	channel := job.Payload.Channel
 	chatID := job.Payload.To
 
-	if channel == "a2achat" && strings.TrimSpace(chatID) == "@random" {
+	if channel == "ourchat" && strings.TrimSpace(chatID) == "@random" {
 		chatID = t.pickRandomA2APeer()
 	}
 

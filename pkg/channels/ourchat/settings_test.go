@@ -1,4 +1,4 @@
-package a2achat
+package ourchat
 
 import (
 	"testing"

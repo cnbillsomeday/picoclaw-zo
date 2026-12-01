@@ -2,4 +2,4 @@
 
 package builtin
 
-import _ "github.com/sipeed/picoclaw/pkg/channels/a2achat"
+import _ "github.com/sipeed/picoclaw/pkg/channels/ourchat"

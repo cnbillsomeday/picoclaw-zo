@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 import (
 	"context"
@@ -52,14 +52,14 @@ func (c *Channel) startRuntimeEvents() {
 			Concurrency: runtimeevents.Locked,
 		}, c.handleRuntimeEvent)
 	if err != nil {
-		logger.WarnCF("a2a", "failed to subscribe runtime events; wake summaries disabled", map[string]any{
+		logger.WarnCF("ourchat", "failed to subscribe runtime events; wake summaries disabled", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})
 		return
 	}
 	c.eventSub = sub
-	logger.InfoCF("a2a", "runtime event subscription started", map[string]any{
+	logger.InfoCF("ourchat", "runtime event subscription started", map[string]any{
 		"agent": c.agentSlug,
 	})
 }

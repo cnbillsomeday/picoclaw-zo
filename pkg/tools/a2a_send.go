@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	a2aChannelType      = "a2achat"
+	a2aChannelType      = "ourchat"
 	defaultA2AKeyFile   = "~/.a2a/ed25519.seed"
 	maxClockSkewForSend = 240 * time.Second
 )

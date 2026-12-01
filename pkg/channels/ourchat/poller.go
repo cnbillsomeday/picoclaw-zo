@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 import (
 	"context"
@@ -30,7 +30,7 @@ func (c *Channel) pollLoop() {
 			failStreak++
 			c.state.SetFail(failStreak)
 			delay = c.backoffDelay(failStreak, err)
-			logger.WarnCF("a2a", "poll failed", map[string]any{
+			logger.WarnCF("ourchat", "poll failed", map[string]any{
 				"agent":       c.agentSlug,
 				"fail_streak": failStreak,
 				"retry_in":    delay.String(),
@@ -41,7 +41,7 @@ func (c *Channel) pollLoop() {
 			c.state.SetOK(time.Now(), 0)
 		}
 		if err := c.state.SaveIfDirty(); err != nil {
-			logger.WarnCF("a2a", "failed to save channel state", map[string]any{
+			logger.WarnCF("ourchat", "failed to save channel state", map[string]any{
 				"agent": c.agentSlug,
 				"error": err.Error(),
 			})
@@ -70,7 +70,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 	c.refreshPeersIfDue(ctx)
 
 	if notModified {
-		logger.InfoCF("a2a", "tick.304", map[string]any{
+		logger.InfoCF("ourchat", "tick.304", map[string]any{
 			"agent": c.agentSlug,
 			"etag":  etag,
 		})
@@ -95,7 +95,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		if err != nil {
 			var apiErr *client.APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-				logger.WarnCF("a2a", "conversation disappeared", map[string]any{
+				logger.WarnCF("ourchat", "conversation disappeared", map[string]any{
 					"agent":        c.agentSlug,
 					"conversation": conv.ID,
 				})
@@ -125,7 +125,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 
 		peer := c.resolvePeer(detail, msg)
 		if peer == "" {
-			logger.WarnCF("a2a", "inbound rejected: cannot resolve peer", map[string]any{
+			logger.WarnCF("ourchat", "inbound rejected: cannot resolve peer", map[string]any{
 				"agent":        c.agentSlug,
 				"conversation": conv.ID,
 				"message":      msg.ID,
@@ -141,7 +141,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			continue
 		}
 		if !c.isPeerAllowed(peer) {
-			logger.WarnCF("a2a", "inbound rejected by allow_from", map[string]any{
+			logger.WarnCF("ourchat", "inbound rejected by allow_from", map[string]any{
 				"agent":   c.agentSlug,
 				"peer":    peer,
 				"message": msg.ID,
@@ -157,7 +157,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			continue
 		}
 		if c.requireSign && !strings.EqualFold(strings.TrimSpace(msg.SigState), "ok") {
-			logger.WarnCF("a2a", "inbound rejected by signature", map[string]any{
+			logger.WarnCF("ourchat", "inbound rejected by signature", map[string]any{
 				"agent":     c.agentSlug,
 				"peer":      peer,
 				"message":   msg.ID,
@@ -176,7 +176,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 
 		attempt := c.state.MarkInboundPending(conv.ID, msg.ID, now, msg.BodyText(), parseMessageTime(msg.CreatedAt))
 		if saveErr := c.state.Save(); saveErr != nil {
-			logger.WarnCF("a2a", "failed to persist inbound pending state", map[string]any{
+			logger.WarnCF("ourchat", "failed to persist inbound pending state", map[string]any{
 				"agent": c.agentSlug,
 				"error": saveErr.Error(),
 			})
@@ -184,7 +184,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		if err := c.deliverInbound(ctx, peer, conv.ID, msg, attempt); err != nil {
 			c.state.MarkInboundFailed(conv.ID, msg.ID, now, c.inboundRetry, err.Error())
 			if saveErr := c.state.Save(); saveErr != nil {
-				logger.WarnCF("a2a", "failed to save inbound retry state", map[string]any{
+				logger.WarnCF("ourchat", "failed to save inbound retry state", map[string]any{
 					"agent": c.agentSlug,
 					"error": saveErr.Error(),
 				})
@@ -196,7 +196,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 	}
 
 	if home.UnreadTotal > attributedUnread {
-		logger.WarnCF("a2a", "unattributed unread messages", map[string]any{
+		logger.WarnCF("ourchat", "unattributed unread messages", map[string]any{
 			"agent":      c.agentSlug,
 			"unread":     home.UnreadTotal,
 			"attributed": attributedUnread,
@@ -214,7 +214,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		}
 	}
 	if delivered {
-		logger.InfoCF("a2a", "tick.signal", map[string]any{
+		logger.InfoCF("ourchat", "tick.signal", map[string]any{
 			"agent":     c.agentSlug,
 			"delivered": 1,
 			"unread":    home.UnreadTotal,
@@ -302,7 +302,7 @@ func (c *Channel) isInboundForSelf(msg wire.Message) bool {
 
 func (c *Channel) deliverInbound(ctx context.Context, peer, convID string, msg wire.Message, attempt int) error {
 	inbound := bus.InboundContext{
-		Channel:   "a2a",
+		Channel:   "ourchat",
 		ChatID:    peer,
 		ChatType:  "direct",
 		SenderID:  peer,
@@ -317,7 +317,7 @@ func (c *Channel) deliverInbound(ctx context.Context, peer, convID string, msg w
 		inbound.Raw[notifyInboundAtKey] = rawTime
 	}
 	sender := bus.SenderInfo{
-		Platform:    "a2a",
+		Platform:    "ourchat",
 		PlatformID:  peer,
 		CanonicalID: "a2a:" + peer,
 		Username:    peer,
@@ -338,7 +338,7 @@ func (c *Channel) deliverInbound(ctx context.Context, peer, convID string, msg w
 	if err := c.HandleMessageWithContext(ctx, peer, content, nil, inbound, sender); err != nil {
 		return fmt.Errorf("deliver message %s from %s: %w", msg.ID, peer, err)
 	}
-	logger.InfoCF("a2a", "inbound.delivered", map[string]any{
+	logger.InfoCF("ourchat", "inbound.delivered", map[string]any{
 		"agent":        c.agentSlug,
 		"peer":         peer,
 		"conversation": convID,
@@ -376,7 +376,7 @@ func (c *Channel) handleInboundResult(convID, peer, msgID string, attempt int, r
 		// Stale callback (e.g. after retry/restart) — ignore.
 		return
 	}
-	logger.InfoCF("a2a", "inbound turn result", map[string]any{
+	logger.InfoCF("ourchat", "inbound turn result", map[string]any{
 		"agent":        c.agentSlug,
 		"conversation": convID,
 		"message":      msgID,
@@ -385,7 +385,7 @@ func (c *Channel) handleInboundResult(convID, peer, msgID string, attempt int, r
 		"error":        result.Error,
 	})
 	if err := c.state.Save(); err != nil {
-		logger.WarnCF("a2a", "failed to save inbound result", map[string]any{
+		logger.WarnCF("ourchat", "failed to save inbound result", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})
@@ -418,7 +418,7 @@ func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool 
 	detail, err := c.client.Conversation(ctx, convID, true)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			logger.WarnCF("a2a", "cannot inspect unread state", map[string]any{
+			logger.WarnCF("ourchat", "cannot inspect unread state", map[string]any{
 				"agent":        c.agentSlug,
 				"conversation": convID,
 				"error":        err.Error(),
@@ -447,12 +447,12 @@ func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool 
 			// Platform predates the targeted endpoint. Fall back to the legacy
 			// whole-conversation clear and accept its small race; the state
 			// file still stops a replay.
-			logger.WarnCF("a2a", "platform lacks per-message read marking; using legacy clear", map[string]any{
+			logger.WarnCF("ourchat", "platform lacks per-message read marking; using legacy clear", map[string]any{
 				"agent":        c.agentSlug,
 				"conversation": convID,
 			})
 			if _, legacyErr := c.client.Conversation(ctx, convID, false); legacyErr != nil {
-				logger.WarnCF("a2a", "failed to clear unread", map[string]any{
+				logger.WarnCF("ourchat", "failed to clear unread", map[string]any{
 					"agent":        c.agentSlug,
 					"conversation": convID,
 					"error":        legacyErr.Error(),
@@ -461,14 +461,14 @@ func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool 
 			}
 			return true
 		}
-		logger.WarnCF("a2a", "failed to clear unread", map[string]any{
+		logger.WarnCF("ourchat", "failed to clear unread", map[string]any{
 			"agent":        c.agentSlug,
 			"conversation": convID,
 			"error":        err.Error(),
 		})
 		return false
 	}
-	logger.InfoCF("a2a", "inbound cleared", map[string]any{
+	logger.InfoCF("ourchat", "inbound cleared", map[string]any{
 		"agent":        c.agentSlug,
 		"conversation": convID,
 		"messages":     cleared,
@@ -485,7 +485,7 @@ func (c *Channel) logDryRunOnce(convID string, msg wire.Message) {
 	}
 	c.drySeen[key] = struct{}{}
 	c.drySeenMu.Unlock()
-	logger.InfoCF("a2a", "inbound (dry_run, not delivered)", map[string]any{
+	logger.InfoCF("ourchat", "inbound (dry_run, not delivered)", map[string]any{
 		"agent":        c.agentSlug,
 		"peer":         normalizePeer(msg.From),
 		"conversation": convID,
@@ -502,7 +502,7 @@ func (c *Channel) refreshPeersIfDue(ctx context.Context) {
 	}
 	agents, err := c.client.Agents(ctx)
 	if err != nil {
-		logger.WarnCF("a2a", "peer refresh failed", map[string]any{
+		logger.WarnCF("ourchat", "peer refresh failed", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})
@@ -517,14 +517,14 @@ func (c *Channel) refreshPeersIfDue(ctx context.Context) {
 		c.peers = peers
 		c.peersAt = time.Now()
 		c.peersMu.Unlock()
-		logger.InfoCF("a2a", "peer list refreshed", map[string]any{
+		logger.InfoCF("ourchat", "peer list refreshed", map[string]any{
 			"agent": c.agentSlug,
 			"peers": len(peers),
 		})
 	}
 	// Piggyback clock skew detection on the same cadence.
 	if err := c.ensureClock(ctx, false); err != nil {
-		logger.WarnCF("a2a", "clock check failed", map[string]any{
+		logger.WarnCF("ourchat", "clock check failed", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})

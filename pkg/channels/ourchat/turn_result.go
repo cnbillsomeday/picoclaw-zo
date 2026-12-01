@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 // turnUsage is the per-turn accounting shown in the owner wake summary.
 type turnUsage struct {

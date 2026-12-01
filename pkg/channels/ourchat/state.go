@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 import (
 	"encoding/json"

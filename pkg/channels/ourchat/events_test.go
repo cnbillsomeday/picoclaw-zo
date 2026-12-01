@@ -1,4 +1,4 @@
-package a2achat
+package ourchat
 
 import (
 	"context"
@@ -49,7 +49,7 @@ func TestTurnEndEventSettlesPendingInbound(t *testing.T) {
 	attempt := st.MarkInboundPending("conv-1", "msg-1", now, "hello", now)
 
 	c := &Channel{
-		BaseChannel:        channels.NewBaseChannel("a2a", nil, nil, nil),
+		BaseChannel:        channels.NewBaseChannel("ourchat", nil, nil, nil),
 		agentSlug:          "alice",
 		state:              st,
 		notifyMode:         "off",
@@ -68,7 +68,7 @@ func TestTurnEndEventSettlesPendingInbound(t *testing.T) {
 	evt := runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,
 		Scope: runtimeevents.Scope{
-			Channel: "a2a",
+			Channel: "ourchat",
 			ChatID:  "bob",
 			TurnID:  "turn-1",
 		},
@@ -121,7 +121,7 @@ func TestEmptyScopeTurnEndIgnored(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	attempt := st.MarkInboundPending("conv-1", "msg-1", now, "hello", now)
 	c := &Channel{
-		BaseChannel:        channels.NewBaseChannel("a2a", nil, nil, nil),
+		BaseChannel:        channels.NewBaseChannel("ourchat", nil, nil, nil),
 		agentSlug:          "alice",
 		state:              st,
 		notifyMode:         "off",
@@ -246,7 +246,7 @@ func TestQueuedNoticeTTL(t *testing.T) {
 	base := time.Unix(1_700_000_000, 0)
 	now := base
 	c := &Channel{
-		BaseChannel:   channels.NewBaseChannel("a2a", nil, nil, nil),
+		BaseChannel:   channels.NewBaseChannel("ourchat", nil, nil, nil),
 		agentSlug:     "alice",
 		state:         st,
 		msgBus:        bus.NewMessageBus(),

@@ -3,7 +3,7 @@
 // Package a2a implements the client channel for the private A2A direct-message
 // platform (Bearer token + Ed25519). It is NOT the standard a2a-protocol.org
 // protocol.
-package a2achat
+package ourchat
 
 import (
 	"context"
@@ -243,7 +243,7 @@ func NewA2AChannel(bc *config.Channel, settings *A2ASettings, b *bus.MessageBus)
 	state, err := loadChannelState(statePath, agentSlug)
 	if err != nil {
 		// A corrupt or foreign state file is backed up and reset; keep going.
-		logger.WarnCF("a2a", "channel state reset", map[string]any{
+		logger.WarnCF("ourchat", "channel state reset", map[string]any{
 			"agent": agentSlug,
 			"path":  statePath,
 			"error": err.Error(),
@@ -295,12 +295,12 @@ func NewA2AChannel(bc *config.Channel, settings *A2ASettings, b *bus.MessageBus)
 	notifyChannel := settings.GetNotifyChannel()
 	notifyChatID := settings.GetNotifyChatID()
 	notifyMode := settings.GetNotifyMode()
-	if notifyChannel != "" && strings.EqualFold(notifyChannel, "a2a") {
+	if notifyChannel != "" && strings.EqualFold(notifyChannel, "ourchat") {
 		return nil, errors.New("a2a: notify_channel must not target the a2a channel")
 	}
 
 	ch := &Channel{
-		BaseChannel:        channels.NewBaseChannel("a2a", settings, b, allow),
+		BaseChannel:        channels.NewBaseChannel("ourchat", settings, b, allow),
 		settings:           settings,
 		client:             client.New(baseURL, token, timeout),
 		signer:             signer,
@@ -336,7 +336,7 @@ func NewA2AChannel(bc *config.Channel, settings *A2ASettings, b *bus.MessageBus)
 	// switching to live). Deduplication uses last_seen, not the ETag.
 	state.SetETag("")
 	if err := state.Save(); err != nil {
-		logger.WarnCF("a2a", "failed to persist startup state", map[string]any{
+		logger.WarnCF("ourchat", "failed to persist startup state", map[string]any{
 			"agent": agentSlug,
 			"error": err.Error(),
 		})
@@ -358,7 +358,7 @@ func (c *Channel) Start(ctx context.Context) error {
 	c.startRuntimeEvents()
 	c.wg.Add(1)
 	go c.pollLoop()
-	logger.InfoCF("a2a", "channel started", map[string]any{
+	logger.InfoCF("ourchat", "channel started", map[string]any{
 		"agent":         c.agentSlug,
 		"poll_interval": c.pollInterval.String(),
 		"sign":          c.signEnabled,
@@ -388,9 +388,9 @@ func (c *Channel) Stop(ctx context.Context) error {
 	c.stopRuntimeEvents()
 	proactive.Unregister(c.Name(), c)
 	if err := c.state.Save(); err != nil {
-		logger.WarnCF("a2a", "failed to save channel state", map[string]any{"error": err.Error()})
+		logger.WarnCF("ourchat", "failed to save channel state", map[string]any{"error": err.Error()})
 	}
-	logger.InfoCF("a2a", "channel stopped", map[string]any{"agent": c.agentSlug})
+	logger.InfoCF("ourchat", "channel stopped", map[string]any{"agent": c.agentSlug})
 	return nil
 }
 
@@ -449,7 +449,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 	trimmed := strings.TrimSpace(content)
 	if !opts.proactive {
 		if reason := suppressedOutboundReason(msg); reason != "" {
-			logger.DebugCF("a2a", "reply_suppressed", map[string]any{
+			logger.DebugCF("ourchat", "reply_suppressed", map[string]any{
 				"reason": reason,
 				"agent":  c.agentSlug,
 				"peer":   peer,
@@ -463,7 +463,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 	if !opts.proactive {
 		if trimmed == noReplySentinel {
 			wire.ConsumeExplicitSend(msg.SessionKey, peer)
-			logger.DebugCF("a2a", "reply_suppressed", map[string]any{
+			logger.DebugCF("ourchat", "reply_suppressed", map[string]any{
 				"reason": "no_reply_sentinel",
 				"agent":  c.agentSlug,
 				"peer":   peer,
@@ -472,7 +472,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 		}
 		if c.isAckOrClosure(trimmed) {
 			wire.ConsumeExplicitSend(msg.SessionKey, peer)
-			logger.InfoCF("a2a", "reply_suppressed", map[string]any{
+			logger.InfoCF("ourchat", "reply_suppressed", map[string]any{
 				"reason": "ack_filter",
 				"agent":  c.agentSlug,
 				"peer":   peer,
@@ -481,7 +481,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 			return nil, nil
 		}
 		if !opts.skipExplicitConsume && wire.ConsumeExplicitSend(msg.SessionKey, peer) {
-			logger.InfoCF("a2a", "reply_suppressed", map[string]any{
+			logger.InfoCF("ourchat", "reply_suppressed", map[string]any{
 				"reason": "explicit_send",
 				"agent":  c.agentSlug,
 				"peer":   peer,
@@ -491,7 +491,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 		}
 	}
 	if c.dryRun {
-		logger.InfoCF("a2a", "outbound suppressed (dry_run)", map[string]any{
+		logger.InfoCF("ourchat", "outbound suppressed (dry_run)", map[string]any{
 			"agent": c.agentSlug,
 			"peer":  peer,
 			"chars": len([]rune(content)),
@@ -500,7 +500,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 	}
 	if c.maxReplies > 0 && c.replyWindow > 0 &&
 		!c.state.AllowOutbound(peer, c.currentTime(), c.replyWindow, c.maxReplies) {
-		logger.InfoCF("a2a", "reply_suppressed", map[string]any{
+		logger.InfoCF("ourchat", "reply_suppressed", map[string]any{
 			"reason": "rate_limit",
 			"agent":  c.agentSlug,
 			"peer":   peer,
@@ -535,14 +535,14 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 				// consume the nonce twice. Count it as delivered so the rate
 				// limiter and the owner notification stay truthful.
 				delivered++
-				logger.WarnCF("a2a", "outbound already delivered (nonce replay)", map[string]any{
+				logger.WarnCF("ourchat", "outbound already delivered (nonce replay)", map[string]any{
 					"agent": c.agentSlug,
 					"peer":  peer,
 					"chunk": i + 1,
 				})
 				continue
 			}
-			logger.ErrorCF("a2a", "outbound failed", map[string]any{
+			logger.ErrorCF("ourchat", "outbound failed", map[string]any{
 				"agent": c.agentSlug,
 				"peer":  peer,
 				"chunk": i + 1,
@@ -552,7 +552,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 		}
 		ids = append(ids, result.MessageID)
 		delivered++
-		logger.InfoCF("a2a", "outbound sent", map[string]any{
+		logger.InfoCF("ourchat", "outbound sent", map[string]any{
 			"agent":        c.agentSlug,
 			"peer":         peer,
 			"chunk":        i + 1,
@@ -566,7 +566,7 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 	if delivered > 0 && c.maxReplies > 0 && c.replyWindow > 0 {
 		c.state.RecordOutbound(peer, c.currentTime(), c.replyWindow)
 		if err := c.state.Save(); err != nil {
-			logger.WarnCF("a2a", "failed to save rate-limit state", map[string]any{"error": err.Error()})
+			logger.WarnCF("ourchat", "failed to save rate-limit state", map[string]any{"error": err.Error()})
 		}
 	}
 	if delivered > 0 && !opts.proactive {
@@ -690,7 +690,7 @@ func (c *Channel) ensureClock(ctx context.Context, strict bool) error {
 		// Clock checking is best-effort: never block sending solely because the
 		// health endpoint failed. A measured skew above the threshold still
 		// fails below.
-		logger.WarnCF("a2a", "clock check unavailable", map[string]any{
+		logger.WarnCF("ourchat", "clock check unavailable", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})
@@ -699,7 +699,7 @@ func (c *Channel) ensureClock(ctx context.Context, strict bool) error {
 	c.clockSkew = time.Until(serverTime)
 	c.clockCheckedAt = time.Now()
 	if absDuration(c.clockSkew) > clockWarnThreshold {
-		logger.WarnCF("a2a", "clock skew detected", map[string]any{
+		logger.WarnCF("ourchat", "clock skew detected", map[string]any{
 			"agent": c.agentSlug,
 			"skew":  c.clockSkew.Round(time.Second).String(),
 		})

@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 
 // channelTypeA2A is the config channel type this package registers. It is
 // declared locally so the fork does not need to patch pkg/config.
-const channelTypeA2A = "a2achat"
+const channelTypeA2A = "ourchat"
 
 func init() {
 	config.RegisterChannelSettings(channelTypeA2A, A2ASettings{})

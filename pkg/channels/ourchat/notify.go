@@ -1,6 +1,6 @@
 // PicoClaw - Ultra-lightweight personal AI agent
 
-package a2achat
+package ourchat
 
 import (
 	"context"
@@ -89,7 +89,7 @@ func (c *Channel) notifyReplySent(peer string) {
 		return
 	}
 	if !notice.queuedAt.IsZero() && c.currentTime().Sub(notice.queuedAt) > queuedNoticeTTL {
-		logger.WarnCF("a2a", "dropped stale queued owner notification", map[string]any{
+		logger.WarnCF("ourchat", "dropped stale queued owner notification", map[string]any{
 			"agent":        c.agentSlug,
 			"peer":         peer,
 			"queued_age_s": int(c.currentTime().Sub(notice.queuedAt).Seconds()),
@@ -151,7 +151,7 @@ func (c *Channel) publishOwnerNotification(notice ownerNotice) {
 		return
 	}
 	if !c.state.MarkNotified(convID, msgID) {
-		logger.DebugCF("a2a", "owner notification deduplicated", map[string]any{
+		logger.DebugCF("ourchat", "owner notification deduplicated", map[string]any{
 			"agent":        c.agentSlug,
 			"conversation": convID,
 			"message":      msgID,
@@ -174,7 +174,7 @@ func (c *Channel) publishOwnerNotification(notice ownerNotice) {
 	// Persist the at-most-once claim before publishing. A crash after this
 	// point may miss one notification, but can never duplicate one.
 	if err := c.state.Save(); err != nil {
-		logger.WarnCF("a2a", "failed to save owner notification state", map[string]any{
+		logger.WarnCF("ourchat", "failed to save owner notification state", map[string]any{
 			"agent": c.agentSlug,
 			"error": err.Error(),
 		})
@@ -193,12 +193,12 @@ func (c *Channel) publishOwnerNotification(notice ownerNotice) {
 		// alert; the alternative (keep the claim) silently drops the message.
 		c.state.UnmarkNotified(convID, msgID)
 		if saveErr := c.state.Save(); saveErr != nil {
-			logger.WarnCF("a2a", "failed to roll back owner notification state", map[string]any{
+			logger.WarnCF("ourchat", "failed to roll back owner notification state", map[string]any{
 				"agent": c.agentSlug,
 				"error": saveErr.Error(),
 			})
 		}
-		logger.WarnCF("a2a", "failed to publish owner notification", map[string]any{
+		logger.WarnCF("ourchat", "failed to publish owner notification", map[string]any{
 			"agent":        c.agentSlug,
 			"conversation": convID,
 			"message":      msgID,
@@ -206,7 +206,7 @@ func (c *Channel) publishOwnerNotification(notice ownerNotice) {
 			"error":        err.Error(),
 		})
 	} else {
-		logger.InfoCF("a2a", "owner notification published", map[string]any{
+		logger.InfoCF("ourchat", "owner notification published", map[string]any{
 			"agent":        c.agentSlug,
 			"conversation": convID,
 			"message":      msgID,

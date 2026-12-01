@@ -1,6 +1,6 @@
 //go:build integration
 
-package a2achat
+package ourchat
 
 import (
 	"bytes"
@@ -130,7 +130,7 @@ func TestIntegrationChannelServerTurnEnd(t *testing.T) {
 	case <-time.After(40 * time.Second):
 		t.Fatal("timed out waiting for the channel to deliver bob's message")
 	}
-	if inbound.Channel != "a2a" {
+	if inbound.Channel != "ourchat" {
 		t.Fatalf("inbound channel = %q", inbound.Channel)
 	}
 	if inbound.SenderID != "bob" {
@@ -145,7 +145,7 @@ func TestIntegrationChannelServerTurnEnd(t *testing.T) {
 	if res := eventBus.Publish(ctx, runtimeevents.Event{
 		Kind: runtimeevents.KindAgentLLMResponse,
 		Scope: runtimeevents.Scope{
-			Channel: "a2a",
+			Channel: "ourchat",
 			ChatID:  "bob",
 			TurnID:  "turn-integration",
 		},
@@ -156,7 +156,7 @@ func TestIntegrationChannelServerTurnEnd(t *testing.T) {
 	if res := eventBus.Publish(ctx, runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,
 		Scope: runtimeevents.Scope{
-			Channel: "a2a",
+			Channel: "ourchat",
 			ChatID:  "bob",
 			TurnID:  "turn-integration",
 		},
