@@ -22,6 +22,7 @@ func NewMCPCommand() *cobra.Command {
 		newLoginCommand(),
 		newLogoutCommand(),
 		newServeCommand(),
+		newTokenCommand(),
 	)
 
 	return cmd

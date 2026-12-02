@@ -142,6 +142,10 @@ func (s *Server) registerTools() {
 }
 
 func (s *Server) toolProfile(ctx context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+	agent, _ := agentFrom(ctx)
+	if !agent.Allow("profile:read", true) {
+		return errResult("agent %q is not allowed to call profile_get", agent.Name)
+	}
 	mood, _ := fish.LoadMood(s.workspace)
 	return jsonResult(map[string]any{
 		"agent_md":  readWorkspaceFile(s.workspace, "AGENT.md"),
@@ -150,7 +154,11 @@ func (s *Server) toolProfile(ctx context.Context, _ *mcp.CallToolRequest, _ map[
 	})
 }
 
-func (s *Server) toolMemoryContext(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) toolMemoryContext(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+	agent, _ := agentFrom(ctx)
+	if !agent.Allow("memory:read", true) {
+		return errResult("agent %q is not allowed to read memory", agent.Name)
+	}
 	out, err := fish.RecallWorkspace(s.workspace, argString(args, "query"), argString(args, "session"), argInt(args, "limit"), false)
 	if err != nil {
 		return errResult("recall failed: %v", err)
@@ -158,7 +166,11 @@ func (s *Server) toolMemoryContext(_ context.Context, _ *mcp.CallToolRequest, ar
 	return jsonResult(out)
 }
 
-func (s *Server) toolMemorySearch(_ context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) toolMemorySearch(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
+	agent, _ := agentFrom(ctx)
+	if !agent.Allow("memory:read", true) {
+		return errResult("agent %q is not allowed to read memory", agent.Name)
+	}
 	cards, err := fish.LoadCards(s.workspace)
 	if err != nil {
 		return errResult("load cards failed: %v", err)
@@ -196,7 +208,11 @@ func (s *Server) toolMemorySearch(_ context.Context, _ *mcp.CallToolRequest, arg
 	return jsonResult(map[string]any{"total": out.Total, "cards": hits})
 }
 
-func (s *Server) toolMoodShow(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+func (s *Server) toolMoodShow(ctx context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+	agent, _ := agentFrom(ctx)
+	if !agent.Allow("memory:read", true) {
+		return errResult("agent %q is not allowed to read mood", agent.Name)
+	}
 	mood, err := fish.LoadMood(s.workspace)
 	if err != nil {
 		return errResult("load mood failed: %v", err)
@@ -213,6 +229,9 @@ func (s *Server) toolMoodShow(_ context.Context, _ *mcp.CallToolRequest, _ map[s
 
 func (s *Server) toolSessionRead(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
+	if !agent.Allow("sessions:read", true) {
+		return errResult("agent %q is not allowed to read sessions", agent.Name)
+	}
 	key := argString(args, "session_key")
 	limit := argInt(args, "limit")
 	if key == "" {
@@ -261,6 +280,9 @@ func (s *Server) toolSessionRead(ctx context.Context, _ *mcp.CallToolRequest, ar
 
 func (s *Server) toolSessionBegin(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
+	if !agent.Allow("sessions:write", true) {
+		return errResult("agent %q is not allowed to write sessions", agent.Name)
+	}
 	topic := argString(args, "topic")
 	meta, err := BeginSession(s.workspace, agent.Name, topic)
 	if err != nil {
@@ -283,6 +305,9 @@ func (s *Server) toolSessionBegin(ctx context.Context, _ *mcp.CallToolRequest, a
 
 func (s *Server) toolSessionAppend(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
+	if !agent.Allow("sessions:write", true) {
+		return errResult("agent %q is not allowed to write sessions", agent.Name)
+	}
 	raw, ok := args["messages"].([]any)
 	if !ok || len(raw) == 0 {
 		return errResult("messages must be a non-empty array")
@@ -309,6 +334,9 @@ func (s *Server) toolSessionAppend(ctx context.Context, _ *mcp.CallToolRequest, 
 
 func (s *Server) toolSessionEnd(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
+	if !agent.Allow("sessions:write", true) {
+		return errResult("agent %q is not allowed to write sessions", agent.Name)
+	}
 	meta, err := EndSession(s.workspace, agent.Name, argString(args, "session_id"), argString(args, "summary"))
 	if err != nil {
 		return errResult("%v", err)
@@ -318,7 +346,7 @@ func (s *Server) toolSessionEnd(ctx context.Context, _ *mcp.CallToolRequest, arg
 
 func (s *Server) toolRemember(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
-	if !agent.CanWriteMemory() {
+	if !agent.Allow("memory:write", agent.CanWriteMemory()) {
 		return errResult("agent %q is not allowed to write memory", agent.Name)
 	}
 	card, replaced, err := fish.AddCard(s.workspace, fish.NewCard{
@@ -337,7 +365,7 @@ func (s *Server) toolRemember(ctx context.Context, _ *mcp.CallToolRequest, args 
 
 func (s *Server) toolMoodAdd(ctx context.Context, _ *mcp.CallToolRequest, args map[string]any) (*mcp.CallToolResult, any, error) {
 	agent, _ := agentFrom(ctx)
-	if !agent.CanWriteMood() {
+	if !agent.Allow("mood:write", agent.CanWriteMood()) {
 		return errResult("agent %q is not allowed to write mood", agent.Name)
 	}
 	emo := map[string]float64{}
