@@ -347,12 +347,20 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 
 // WireUsage is an OpenAI-compatible usage object, including the prompt-cache
 // breakdown that OpenAI and OpenRouter report under prompt_tokens_details.
+//
+// DeepSeek (and a few OpenAI-compatible relays) report the same information as
+// top-level prompt_cache_hit_tokens / prompt_cache_miss_tokens instead, so both
+// shapes are decoded here.
 type WireUsage struct {
 	UsageInfo
 	PromptTokensDetails *struct {
 		CachedTokens     int `json:"cached_tokens"`
 		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
+
+	// DeepSeek-style top-level cache accounting.
+	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
+	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
 }
 
 // Info converts u to a UsageInfo with the cache breakdown filled in. Nil-safe.
@@ -364,6 +372,15 @@ func (u *WireUsage) Info() *UsageInfo {
 	if d := u.PromptTokensDetails; d != nil {
 		info.CacheReadTokens = d.CachedTokens
 		info.CacheCreationTokens = d.CacheWriteTokens
+	}
+	// DeepSeek reports cache hits outside prompt_tokens_details; fall back to it
+	// so usage reports show the real saving.
+	if info.CacheReadTokens == 0 && u.PromptCacheHitTokens > 0 {
+		info.CacheReadTokens = u.PromptCacheHitTokens
+	}
+	// Never claim more cached tokens than the prompt actually had.
+	if info.PromptTokens > 0 && info.CacheReadTokens > info.PromptTokens {
+		info.CacheReadTokens = info.PromptTokens
 	}
 	return &info
 }

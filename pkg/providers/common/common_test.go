@@ -1264,3 +1264,46 @@ func TestSerializeMessagesWithOptions_NoGeminiFallbackOmitsExtraContent(t *testi
 		t.Fatalf("did not expect extra_content without Gemini fallback, got %s", string(data))
 	}
 }
+
+func TestWireUsageDeepSeekCacheFields(t *testing.T) {
+	body := `{"prompt_tokens":1200,"completion_tokens":50,"total_tokens":1250,` +
+		`"prompt_cache_hit_tokens":1024,"prompt_cache_miss_tokens":176}`
+	var u WireUsage
+	if err := json.Unmarshal([]byte(body), &u); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	info := u.Info()
+	if info == nil {
+		t.Fatal("Info() nil")
+	}
+	if info.CacheReadTokens != 1024 {
+		t.Fatalf("CacheReadTokens = %d, want 1024", info.CacheReadTokens)
+	}
+}
+
+func TestWireUsageOpenAIStyleStillWins(t *testing.T) {
+	body := `{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010,` +
+		`"prompt_tokens_details":{"cached_tokens":800},` +
+		`"prompt_cache_hit_tokens":999}`
+	var u WireUsage
+	if err := json.Unmarshal([]byte(body), &u); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	info := u.Info()
+	if info.CacheReadTokens != 800 {
+		t.Fatalf("CacheReadTokens = %d, want 800 (prompt_tokens_details wins)", info.CacheReadTokens)
+	}
+}
+
+func TestWireUsageCapsCacheAtPromptTokens(t *testing.T) {
+	body := `{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101,` +
+		`"prompt_cache_hit_tokens":500}`
+	var u WireUsage
+	if err := json.Unmarshal([]byte(body), &u); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	info := u.Info()
+	if info.CacheReadTokens != 100 {
+		t.Fatalf("CacheReadTokens = %d, want 100 (capped)", info.CacheReadTokens)
+	}
+}
