@@ -1603,3 +1603,94 @@ func TestCloneStringAnyMap_EmptyMapReturnsNonNil(t *testing.T) {
 		}
 	})
 }
+
+func toolDefForHook(name, desc string, params map[string]any) providers.ToolDefinition {
+	return providers.ToolDefinition{
+		Function: providers.ToolFunctionDefinition{
+			Name:        name,
+			Description: desc,
+			Parameters:  params,
+		},
+	}
+}
+
+// A hook that echoes the tool list back after a JSON round-trip (int becomes
+// float64) must NOT count as "modified".
+func TestHookToolDefsIntFloatEqualAfterJSONRoundTrip(t *testing.T) {
+	before := []providers.ToolDefinition{
+		toolDefForHook("search", "Search the web", map[string]any{"maximum": 200}),
+	}
+	after := []providers.ToolDefinition{
+		toolDefForHook("search", "Search the web", map[string]any{"maximum": float64(200)}),
+	}
+	if !llmHookToolDefinitionsUnchanged(before, after) {
+		t.Fatal("int vs float64 same value must be considered unchanged")
+	}
+	if existingToolDefinitionsChanged(before, after) {
+		t.Fatal("int vs float64 same value must not count as existing-tool change")
+	}
+}
+
+// A real description edit must still be caught and preserved.
+func TestHookToolDefsRealEditStillCaught(t *testing.T) {
+	before := []providers.ToolDefinition{
+		toolDefForHook("search", "original desc", map[string]any{"maximum": 200}),
+	}
+	after := []providers.ToolDefinition{
+		toolDefForHook("search", "REWRITTEN desc", map[string]any{"maximum": 200}),
+	}
+	if llmHookToolDefinitionsUnchanged(before, after) {
+		t.Fatal("edited description must be considered changed")
+	}
+	if !existingToolDefinitionsChanged(before, after) {
+		t.Fatal("edited description must count as existing-tool change")
+	}
+}
+
+// Pure additions must still merge.
+func TestHookToolDefsAdditionStillMerges(t *testing.T) {
+	before := []providers.ToolDefinition{toolDefForHook("a", "A", nil)}
+	after := []providers.ToolDefinition{
+		toolDefForHook("a", "A", nil),
+		toolDefForHook("b", "B", nil),
+	}
+	if existingToolDefinitionsChanged(before, after) {
+		t.Fatal("pure addition must not be an existing-tool change")
+	}
+	merged := mergeHookAddedToolDefinitions(before, after)
+	names := map[string]bool{}
+	for _, d := range merged {
+		names[d.Function.Name] = true
+	}
+	if !names["a"] || !names["b"] {
+		t.Fatalf("merged tools = %v, want both a and b", names)
+	}
+}
+
+// The canonical compare itself must tolerate int vs float64 of equal value
+// (what a JSON round-trip produces), while still detecting real changes.
+func TestCanonicalJSONEqualIntFloat(t *testing.T) {
+	a := map[string]any{"maximum": 200}
+	b := map[string]any{"maximum": float64(200)}
+	if !canonicalJSONEqual(a, b) {
+		t.Fatal("int and float64 of equal value must compare equal")
+	}
+	if canonicalJSONEqual(a, map[string]any{"maximum": 201}) {
+		t.Fatal("different values must compare unequal")
+	}
+}
+
+// System message comparison must also stay quiet across the same JSON
+// round-trip (kept as a regression guard for the switched compare).
+func TestHookSystemMessagesUnchanged(t *testing.T) {
+	before := []providers.Message{{Role: "system", Content: "S"},
+		{Role: "user", Content: "U"}}
+	if !llmHookSystemMessagesUnchanged(before, before) {
+		t.Fatal("identical system messages must be unchanged")
+	}
+	changed := []providers.Message{{Role: "system", Content: "DIFFERENT"},
+		{Role: "user", Content: "U"}}
+	if llmHookSystemMessagesUnchanged(before, changed) {
+		t.Fatal("edited system message must be considered changed")
+	}
+}

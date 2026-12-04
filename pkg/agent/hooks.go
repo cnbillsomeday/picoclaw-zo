@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"reflect"
+	"bytes"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -491,7 +492,7 @@ func existingToolDefinitionsChanged(existing, updated []providers.ToolDefinition
 	}
 	for _, def := range providerVisibleToolDefinitions(existing) {
 		other, ok := byName[def.Function.Name]
-		if !ok || !reflect.DeepEqual(def, other) {
+		if !ok || !canonicalJSONEqual(def, other) {
 			return true
 		}
 	}
@@ -501,7 +502,7 @@ func existingToolDefinitionsChanged(existing, updated []providers.ToolDefinition
 func llmHookSystemMessagesUnchanged(before, after []providers.Message) bool {
 	beforeSystem := systemMessageFingerprints(before)
 	afterSystem := systemMessageFingerprints(after)
-	return reflect.DeepEqual(beforeSystem, afterSystem)
+	return canonicalJSONEqual(beforeSystem, afterSystem)
 }
 
 type systemMessageFingerprint struct {
@@ -525,7 +526,20 @@ func systemMessageFingerprints(messages []providers.Message) []systemMessageFing
 }
 
 func llmHookToolDefinitionsUnchanged(before, after []providers.ToolDefinition) bool {
-	return reflect.DeepEqual(providerVisibleToolDefinitions(before), providerVisibleToolDefinitions(after))
+	return canonicalJSONEqual(providerVisibleToolDefinitions(before), providerVisibleToolDefinitions(after))
+}
+
+// canonicalJSONEqual compares two values through JSON serialization so that
+// equivalent maps/slices compare equal regardless of Go type differences
+// (e.g. int vs float64 after a JSON round-trip). reflect.DeepEqual would flag
+// those as changed and produce false "hook modified tools" warnings.
+func canonicalJSONEqual(a, b any) bool {
+	ab, err1 := json.Marshal(a)
+	bb, err2 := json.Marshal(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return bytes.Equal(ab, bb)
 }
 
 func providerVisibleMessage(msg providers.Message) providers.Message {
