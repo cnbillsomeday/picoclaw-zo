@@ -91,7 +91,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		}
 		attributedUnread += conv.UnreadCount
 
-		detail, err := c.client.Conversation(ctx, conv.ID, true)
+		detail, err := c.client.ConversationLimit(ctx, conv.ID, true, 100)
 		if err != nil {
 			var apiErr *client.APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
@@ -415,7 +415,10 @@ func (c *Channel) handleInboundResult(convID, peer, msgID string, attempt int, r
 // message that arrives between the peek and the clear would be marked read
 // without ever being delivered, and the next poll would never see it again.
 func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool {
-	detail, err := c.client.Conversation(ctx, convID, true)
+	// limit=500: this helper needs to see every unread inbound so it can mark
+	// exactly the settled ones read. 500 comfortably exceeds any realistic
+	// single-poll unread backlog.
+	detail, err := c.client.ConversationLimit(ctx, convID, true, 500)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			logger.WarnCF("ourchat", "cannot inspect unread state", map[string]any{
@@ -451,7 +454,7 @@ func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool 
 				"agent":        c.agentSlug,
 				"conversation": convID,
 			})
-			if _, legacyErr := c.client.Conversation(ctx, convID, false); legacyErr != nil {
+			if _, legacyErr := c.client.ConversationLimit(ctx, convID, false, 100); legacyErr != nil {
 				logger.WarnCF("ourchat", "failed to clear unread", map[string]any{
 					"agent":        c.agentSlug,
 					"conversation": convID,
