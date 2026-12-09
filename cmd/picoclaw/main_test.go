@@ -44,7 +44,6 @@ func TestNewPicoclawCommand(t *testing.T) {
 		"fish",
 		"gateway",
 		"mcp",
-		"migrate",
 		"model",
 		"onboard",
 		"plugin",

@@ -371,7 +371,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
 | **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket long-connection mode and does not use the shared HTTP server.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -521,7 +521,6 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw cron remove`    | Remove a scheduled job               |
 | `picoclaw skills list`    | List installed skills                |
 | `picoclaw skills install` | Install a skill                      |
-| `picoclaw migrate`        | Migrate data from older versions     |
 | `picoclaw auth login`     | Authenticate with providers          |
 
 ### Chat commands
@@ -610,6 +609,7 @@ For detailed guides beyond this README:
 | [Tools Configuration](docs/reference/tools_configuration.md) | Tool switches, exec policies, path policies, MCP, skills |
 | [Hardware Compatibility](docs/guides/hardware-compatibility.md) | Tested boards, minimum requirements |
 | [Maintenance Status](docs/project/maintenance-status.md) | Upstream vs fork release dates and migration path |
+| [Migrating from OpenClaw, Hermes, or another agent](docs/migration/from-other-agents.md) | Run a reviewed, guided migration with a coding agent |
 | [Migrating from sipeed/picoclaw](docs/migration/from-sipeed-picoclaw.md) | Back up, install, and verify the fork |
 
 ## Contributing

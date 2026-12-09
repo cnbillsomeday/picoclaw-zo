@@ -117,7 +117,15 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   }
 }
 ```
@@ -131,6 +139,14 @@ The `evolution` block controls PicoClaw's self-evolution runtime. When enabled, 
 | `min_success_ratio` | `0.7` | Minimum success ratio for a task cluster. Use a value greater than `0` and up to `1`. |
 | `cold_path_trigger` | `after_turn` | Runs draft generation `after_turn`, on a `scheduled` cadence, or disables automatic cold-path runs when set to `manual`. There is no user-facing manual trigger yet. Applies only in `draft` and `apply` modes. |
 | `cold_path_times` | `[]` | Scheduled run times used when `cold_path_trigger` is `scheduled`, written as `HH:MM` strings. |
+| `review_every_turns` | `10` | After-turn cadence: completed turns required before a cold path. `0` disables the turn threshold. |
+| `review_every_tool_calls` | `10` | After-turn cadence: tool executions required before a cold path. `0` disables the tool threshold. |
+| `min_idle_minutes` | `15` | After-turn cadence: minutes the workspace must stay idle before the cold path starts. |
+| `interval_hours` | `24` | Minimum hours between two after-turn cold paths. `0` disables the interval. |
+| `model` | `""` | Optional auxiliary model for evolution clustering, judging, and drafting. Empty uses the agent's default model. |
+| `max_input_chars` | `64000` | Maximum characters sent to the provider per evolution request. `0` disables the bound. |
+| `max_calls_per_run` | `64` | Maximum LLM calls in one cold path. `0` disables the cap. |
+| `skip_when_busy` | `true` | When another cold path is already waiting on the provider, fall back to the heuristic clusterer/judge/draft generator instead of queueing. |
 
 > **Deprecated aliases**: `min_case_count` (replaced by `min_task_count`) and `min_success_rate` (replaced by `min_success_ratio`) are still accepted in `config.json` for backward compatibility but are deprecated. If both the new and the old name are set, the new name takes precedence. Use the new names for all new configuration.
 
@@ -270,7 +286,7 @@ This setting applies to the whole `channel_list.<name>` integration, not to an i
 
 ### Session Isolation
 
-Session scope controls how much memory is shared between chats, users, threads, and spaces.
+Session scope controls how much memory is shared between chats, users, threads, conversations, and spaces.
 
 - Use `session.dimensions` for the global default.
 - Use `session_dimensions` on a dispatch rule for one routed exception.
@@ -612,7 +628,7 @@ Parameters:
 Behavior notes:
 
 * Binary-looking files are rejected with guidance to switch `read_file` to `mode = bytes` or `mode = auto`
-* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header reports that cut instead
+* Extremely long single lines are cut after `tools.read_file.max_line_length` characters with a ` ... [truncated]` marker, and the read continues with the next line; if the byte budget runs out mid-line, the header gives the raw byte offset needed to continue the line in bytes mode
 
 Use `mode = lines` when:
 
@@ -635,6 +651,17 @@ Use `mode = lines` when:
   }
 }
 ```
+
+### Self Tool
+
+The `self` tool lets the model read PicoClaw's effective configuration with credentials redacted. With `write` enabled it can also switch the current session to a configured model for subsequent turns.
+
+| Config Key | Type | Default | Description |
+|------------|------|---------|-------------|
+| `tools.self.enabled` | bool | `false` | Registers the `self` tool |
+| `tools.self.write` | bool | `false` | Allows `set_model` and `reset_model`; the default is read-only |
+
+Session model changes are in memory only. `/clear`, `/model`, a config reload or a restart restore the configured model. See the [Self tool](../tools/self.md) reference for actions, redaction rules and examples.
 
 ### Exec Security
 
@@ -1371,7 +1398,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is an optional guard against consecutive identical tool calls within one turn:
+Loop detection is a guard, on by default, within one turn against consecutive identical tool calls, one tool failing over and over, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1381,7 +1408,12 @@ Loop detection is an optional guard against consecutive identical tool calls wit
         "enabled": true,
         "repeat_threshold": 3,
         "critical_threshold": 6,
-        "window_size": 20
+        "window_size": 20,
+        "failure_repeat_threshold": 3,
+        "failure_critical_threshold": 8,
+        "max_web_searches": 50,
+        "max_subagents": 50,
+        "exempt_tools": []
       }
     }
   }
@@ -1390,12 +1422,17 @@ Loop detection is an optional guard against consecutive identical tool calls wit
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Enable loop detection. Disabled by default to preserve existing behavior. |
+| `enabled` | `true` | Enable loop detection, including the failure thresholds and the per-turn caps. Set to `false` to turn every check off. |
 | `repeat_threshold` | `3` | Number of consecutive identical tool calls that triggers a turn-local warning message to the model. |
 | `critical_threshold` | `6` | Number of consecutive identical tool calls that stops the loop and returns a final response. Must be greater than `repeat_threshold`; if not, the default is used. |
 | `window_size` | `20` | Size of the per-turn call-hash ring buffer. Must be at least as large as `critical_threshold`. |
+| `failure_repeat_threshold` | `3` | Number of consecutive failed calls of the same tool, with any arguments, that triggers a turn-local warning message to the model. |
+| `failure_critical_threshold` | `8` | Number of consecutive failed calls of the same tool that stops the turn. Must be greater than `failure_repeat_threshold`; if not, the default is used. A successful call, or a failure of another tool, restarts the count. |
+| `max_web_searches` | `50` | Per-turn ceiling on `web_search` calls. The next call is refused with a message telling the model to answer with what it has. `0` disables the cap. |
+| `max_subagents` | `50` | Per-turn ceiling on `spawn`, `subagent` and `delegate` calls combined. `0` disables the cap. |
+| `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
-Calls are compared using the tool name and complete arguments, so legitimate pagination and different paths or IDs remain distinct. `spawn_status` polling is excluded because the same request can return a new task status; it also resets any preceding repeat streak. The feature is disabled by default and complements, rather than replaces, `max_tool_iterations`.
+Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call also resets any preceding repeat streak. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
 
 ### Scheduled Tasks / Reminders
 
@@ -1428,4 +1465,4 @@ Command cron jobs can execute shell commands. By default, remote channels cannot
 | [Steering](../architecture/steering.md) | Inject messages into a running agent loop between tool calls |
 | [SubTurn](../architecture/subturn.md) | Subagent coordination, concurrency control, lifecycle |
 | [Context Management](../architecture/agent-refactor/context.md) | Context boundary detection, proactive budget check, compression |
-| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: `max_inline_result_chars` (default `16384`), `artifact_max_files` (default `128`), `artifact_max_age_hours` (default `24`) |
+| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: the effective per-result budget scales with the model's context window; `artifact_max_files` (default `128`) and `artifact_max_age_hours` (default `24`) control retention |

@@ -17,7 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
@@ -98,6 +98,8 @@ type turnResult struct {
 
 type ActiveTurnInfo struct {
 	TurnID       string
+	ChildID      string
+	Label        string
 	AgentID      string
 	SessionKey   string
 	Channel      string
@@ -139,6 +141,15 @@ type turnExecution struct {
 	activeProvider    providers.LLMProvider
 	usedLight         bool
 
+	// Active-model context and tool-result budgets. They follow the model that
+	// actually serves the turn, including a routing light model or a fallback
+	// candidate, so a smaller window never inherits the primary's limits.
+	contextWindow         int
+	contextWindowKnown    bool
+	maxTokens             int
+	toolResultBudgetRunes int
+	toolTurnBudgetRunes   int
+
 	// Mid-turn routing guards. toolIterationStreak counts consecutive
 	// light-model responses that requested tools.
 	toolIterationStreak int
@@ -162,6 +173,9 @@ type turnExecution struct {
 	gracefulTerminal    bool
 	useNativeSearch     bool
 	ownedProviders      []providers.LLMProvider
+	// lastContextUsageNotified deduplicates live context-window updates so a
+	// retried request with an unchanged prompt does not resend the event.
+	lastContextUsageNotified *bus.ContextUsage
 
 	// Phase tracking
 	phase LLMPhase
@@ -188,13 +202,18 @@ func newTurnExecution(
 	messages []providers.Message,
 ) *turnExecution {
 	return &turnExecution{
-		history:          history,
-		summary:          summary,
-		messages:         messages,
-		pendingMessages:  append([]providers.Message(nil), opts.InitialSteeringMessages...),
-		currentTurnStart: len(messages),
-		iteration:        0,
-		phase:            LLMPhaseSetup,
+		history:               history,
+		summary:               summary,
+		messages:              messages,
+		pendingMessages:       append([]providers.Message(nil), opts.InitialSteeringMessages...),
+		currentTurnStart:      len(messages),
+		iteration:             0,
+		phase:                 LLMPhaseSetup,
+		contextWindow:         agent.ContextWindow,
+		contextWindowKnown:    agent.ContextWindowKnown,
+		maxTokens:             agent.MaxTokens,
+		toolResultBudgetRunes: agent.MaxInlineResultRunes,
+		toolTurnBudgetRunes:   agent.ToolTurnBudgetRunes,
 	}
 }
 
@@ -202,6 +221,7 @@ func newTurnExecution(
 // than any individual provider response.
 type turnTiming struct {
 	toolDuration time.Duration
+	toolCalls    int
 	ttftTotal    time.Duration
 	ttftSamples  int
 	elapsed      time.Duration
@@ -221,6 +241,8 @@ type turnState struct {
 	scope   turnEventScope
 
 	turnID            string
+	childID           string // registry handle for sub-turns; empty for root turns
+	label             string // display label supplied by the spawning tool
 	agentID           string
 	sessionKey        string
 	activeSkills      []string
@@ -259,16 +281,16 @@ type turnState struct {
 	persistedMessages    []providers.Message
 
 	// SubTurn support (from HEAD)
-	depth                int                    // SubTurn depth (0 for root turn)
-	parentTurnID         string                 // Parent turn ID (empty for root turn)
-	childTurnIDs         []string               // Child turn IDs
-	pendingResults       chan *tools.ToolResult // Channel for SubTurn results
-	concurrencySem       chan struct{}          // Semaphore for limiting concurrent SubTurns
-	children             sync.WaitGroup         // Async children a SubTurn must join before finishing
-	joinSubTurns         bool                   // Root turns in CLI mode join spawned children
-	isFinished           atomic.Bool            // Whether this turn has finished
-	session              session.SessionStore   // Session store reference
-	initialHistoryLength int                    // Snapshot of history length at turn start
+	depth                int                         // SubTurn depth (0 for root turn)
+	parentTurnID         string                      // Parent turn ID (empty for root turn)
+	childTurnIDs         []string                    // Child turn IDs
+	pendingResults       chan *toolshared.ToolResult // Channel for SubTurn results
+	concurrencySem       chan struct{}               // Semaphore for limiting concurrent SubTurns
+	children             sync.WaitGroup              // Async children a SubTurn must join before finishing
+	joinSubTurns         bool                        // Root turns in CLI mode join spawned children
+	isFinished           atomic.Bool                 // Whether this turn has finished
+	session              session.SessionStore        // Session store reference
+	initialHistoryLength int                         // Snapshot of history length at turn start
 
 	// Additional SubTurn fields
 	ctx             context.Context    // Context for this turn
@@ -292,10 +314,19 @@ type turnState struct {
 	loopDetectionHistory []uint64
 	loopDetectionNext    int
 	loopDetectionConfig  config.LoopDetectionConfig
+	loopFailureTool      string // tool of the current run of failed calls
+	loopFailureCount     int
+	loopWebSearches      int // web_search calls let through this turn
+	loopSubagents        int // spawn, subagent and delegate calls let through this turn
 
 	// Latest explanation shown in compact tool feedback (channels that cannot
 	// edit messages), used to avoid repeating it on every tool call.
 	lastToolFeedbackExplanation string
+
+	// modelFailoverNotified deduplicates per-turn model failure notices shown
+	// in the Web UI activity panel. The key ignores volatile fields such as the
+	// remaining cooldown or duration so one broken candidate is reported once.
+	modelFailoverNotified map[string]struct{}
 }
 
 // =============================================================================
@@ -412,24 +443,6 @@ func (al *AgentLoop) getAnyActiveTurnState() *turnState {
 	return firstTS
 }
 
-func (al *AgentLoop) GetActiveTurn() *ActiveTurnInfo {
-	// For backward compatibility, return the first active turn found
-	// In the new architecture, there can be multiple concurrent turns
-	var firstTS *turnState
-	al.activeTurnStates.Range(func(key, value any) bool {
-		if ts, ok := value.(*turnState); ok {
-			firstTS = ts
-			return false
-		}
-		return true
-	})
-	if firstTS == nil {
-		return nil
-	}
-	info := firstTS.snapshot()
-	return &info
-}
-
 func (al *AgentLoop) GetActiveTurnBySession(sessionKey string) *ActiveTurnInfo {
 	ts := al.getActiveTurnState(sessionKey)
 	if ts == nil {
@@ -520,6 +533,8 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 
 	return ActiveTurnInfo{
 		TurnID:       ts.turnID,
+		ChildID:      ts.childID,
+		Label:        ts.label,
 		AgentID:      ts.agentID,
 		SessionKey:   ts.sessionKey,
 		Channel:      ts.channel,
@@ -734,17 +749,6 @@ func (ts *turnState) clearProviderCancel(_ context.CancelFunc) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.providerCancel = nil
-}
-
-func (ts *turnState) requestGracefulInterrupt(hint string) bool {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-	if ts.hardAbort {
-		return false
-	}
-	ts.gracefulInterrupt = true
-	ts.gracefulInterruptHint = hint
-	return true
 }
 
 // requestIterationLimitSummary arms the one tool-less terminal call used to
@@ -1112,7 +1116,7 @@ func (ts *turnState) AddUsage(model string, call *providers.UsageInfo) {
 	if ts.turnUsage == nil {
 		ts.turnUsage = &providers.UsageInfo{}
 	}
-	addCallUsage(ts.turnUsage, call)
+	ts.turnUsage.AddCall(call)
 	// ContextTokens describes the turn rather than a single provider response:
 	// keep the last prompt size so callers can distinguish billed input from
 	// the live context window.
@@ -1127,6 +1131,15 @@ func (ts *turnState) recordToolDuration(duration time.Duration) {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	ts.timing.toolDuration += duration
+}
+
+func (ts *turnState) recordToolCalls(n int) {
+	if ts == nil || n <= 0 {
+		return
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.timing.toolCalls += n
 }
 
 func (ts *turnState) recordTTFT(duration time.Duration) {
@@ -1156,19 +1169,6 @@ func (ts *turnState) sealTurnUsage() {
 	ts.timing.sealed = true
 }
 
-// addCallUsage sums one provider call into an aggregate. Requests counts LLM
-// calls, so every call adds one.
-func addCallUsage(dst, call *providers.UsageInfo) {
-	dst.PromptTokens += call.PromptTokens
-	dst.CompletionTokens += call.CompletionTokens
-	dst.TotalTokens += call.TotalTokens
-	dst.CacheReadTokens += call.CacheReadTokens
-	dst.CacheCreationTokens += call.CacheCreationTokens
-	dst.CostUSD += call.CostUSD
-	dst.DurationMS += call.DurationMS
-	dst.Requests++
-}
-
 // addModelCall adds one call to the per-model split of a turn, creating the
 // model's entry on first use. A call without a model name is recorded under
 // usage.UnknownModel, as the usage reports label it.
@@ -1179,12 +1179,12 @@ func addModelCall(split []providers.ModelUsage, model string, call *providers.Us
 	}
 	for i := range split {
 		if split[i].Model == model {
-			addCallUsage(&split[i].Usage, call)
+			split[i].Usage.AddCall(call)
 			return split
 		}
 	}
 	entry := providers.ModelUsage{Model: model}
-	addCallUsage(&entry.Usage, call)
+	entry.Usage.AddCall(call)
 	return append(split, entry)
 }
 
@@ -1202,6 +1202,7 @@ func (ts *turnState) GetTurnUsage() *providers.UsageInfo {
 	usage := *ts.turnUsage
 	usage.ByModel = nil
 	usage.ToolDurationMS = ts.timing.toolDuration.Milliseconds()
+	usage.ToolCalls = ts.timing.toolCalls
 	if ts.timing.ttftSamples > 0 {
 		usage.AverageTTFTMS = (ts.timing.ttftTotal / time.Duration(ts.timing.ttftSamples)).Milliseconds()
 	}
@@ -1231,11 +1232,6 @@ func turnStateFromContext(ctx context.Context) *turnState {
 	return ts
 }
 
-// TurnStateFromContext retrieves turnState from context (exported for tools)
-func TurnStateFromContext(ctx context.Context) *turnState {
-	return turnStateFromContext(ctx)
-}
-
 // repeatsToolFeedbackExplanation records explanation as the latest tool
 // feedback explanation of this turn and reports whether it equals the previous
 // one. Empty explanations are ignored.
@@ -1249,6 +1245,25 @@ func (ts *turnState) repeatsToolFeedbackExplanation(explanation string) bool {
 	repeated := explanation == ts.lastToolFeedbackExplanation
 	ts.lastToolFeedbackExplanation = explanation
 	return repeated
+}
+
+// markModelFailoverNotified records signature as a model failure already shown
+// to the user in this turn and reports whether it is the first occurrence.
+func (ts *turnState) markModelFailoverNotified(signature string) bool {
+	signature = strings.TrimSpace(signature)
+	if signature == "" {
+		return false
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.modelFailoverNotified == nil {
+		ts.modelFailoverNotified = make(map[string]struct{})
+	}
+	if _, ok := ts.modelFailoverNotified[signature]; ok {
+		return false
+	}
+	ts.modelFailoverNotified[signature] = struct{}{}
+	return true
 }
 
 // runBudgetMinCall is the shortest implicit model-call timeout under a run

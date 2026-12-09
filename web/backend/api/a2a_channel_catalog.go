@@ -5,5 +5,11 @@ package api
 // token is configured without exposing it.
 func init() {
 	channelCatalog = append(channelCatalog, channelCatalogItem{Name: "ourchat", ConfigKey: "ourchat"})
-	channelSecretFieldMap["ourchat"] = []string{"token"}
+}
+
+// channelSecretFieldMap lists secure settings fields for fork channels that
+// are decoded outside pkg/config's typed channel settings factory (ourchat),
+// so buildChannelConfigResponse can still report configured secrets.
+var channelSecretFieldMap = map[string][]string{
+	"ourchat": {"token"},
 }

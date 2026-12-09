@@ -86,6 +86,28 @@
     "contextCompacted": "Context compacted",
     "reasoningLabel": "Reasoning",
     "toolCallsLabel": "Tool calls",
+    "modelFailoverLabel": "Model fallback",
+    "modelFailover": {
+      "title": "Model fallback",
+      "skipped": "skipped: {{detail}}",
+      "cooldown": "in cooldown",
+      "fallbackTo": "Switched to {{model}}",
+      "exhausted": "All fallback models failed",
+      "unknownModel": "unknown model",
+      "unknownReason": "unknown reason",
+      "reasons": {
+        "auth": "Authentication",
+        "rate_limit": "Rate limit",
+        "billing": "Billing",
+        "network": "Network",
+        "timeout": "Timeout",
+        "format": "Invalid request",
+        "context_overflow": "Context overflow",
+        "overloaded": "Provider overloaded",
+        "unusable": "Unusable response",
+        "unknown": "Unknown error"
+      }
+    },
     "toolInputLabel": "Input",
     "toolOutputLabel": "Output",
     "toolOutputEmpty": "No output",
@@ -168,6 +190,7 @@
       "elapsed": "Elapsed",
       "modelTime": "Model time",
       "toolTime": "Tool time",
+      "toolCalls": "Tool calls",
       "averageTtft": "Average TTFT",
       "steps": "Steps",
       "tokens": "Tokens",
@@ -309,6 +332,7 @@
     }
   },
   "header": {
+    "github": "GitHub repository",
     "logout": {
       "tooltip": "Sign out",
       "confirm": "Sign out",
@@ -1015,7 +1039,8 @@
           "hardware": "Hardware",
           "discovery": "Discovery",
           "media": "Media",
-          "memory": "Memory"
+          "memory": "Memory",
+          "introspection": "Introspection"
         },
         "reasons": {
           "requires_linux": "This tool only works on Linux hosts with the required device files exposed.",
@@ -1026,7 +1051,14 @@
           "requires_web_search_provider": "Configure at least one ready external web-search provider.",
           "requires_spawn": "Enable `tools.spawn` or `tools.spawn_status` before the subagent tool can run."
         },
-        "automatic": "Automatic"
+        "automatic": "Automatic",
+        "self_write": {
+          "label": "Allow model changes",
+          "hint": "Let the model switch this session to another configured model.",
+          "enabled_success": "Self write mode enabled.",
+          "disabled_success": "Self write mode disabled.",
+          "error": "Failed to update self write mode."
+        }
       },
       "subagents": {
         "title": "Subagents",
@@ -1076,7 +1108,7 @@
           "title": "Runtime limits",
           "description": "Global bounds applied to every sub-turn. Zero keeps the built-in default.",
           "max_depth": "Max depth",
-          "max_depth_hint": "Default: 3",
+          "max_depth_hint": "Default: 1",
           "max_concurrent": "Max concurrent",
           "max_concurrent_hint": "Default: 3, capped at 32",
           "concurrency_timeout_sec": "Concurrency wait (seconds)",

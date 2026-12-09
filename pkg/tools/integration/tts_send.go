@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 type SendTTSTool struct {
@@ -52,15 +53,15 @@ func (t *SendTTSTool) SetMediaStore(store media.MediaStore) {
 	t.mediaStore = store
 }
 
-func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	text, _ := args["text"].(string)
 	text = strings.TrimSpace(text)
 	if text == "" {
-		return ErrorResult("text is required")
+		return toolshared.ErrorResult("text is required")
 	}
 
-	channel := ToolChannel(ctx)
-	chatID := ToolChatID(ctx)
+	channel := toolshared.ToolChannel(ctx)
+	chatID := toolshared.ToolChatID(ctx)
 	filename, _ := args["filename"].(string)
 
 	ref, err := tts.SynthesizeAndStore(
@@ -73,7 +74,7 @@ func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		chatID,
 	)
 	if err != nil {
-		return ErrorResult(err.Error()).WithError(err)
+		return toolshared.ErrorResult(err.Error()).WithError(err)
 	}
 
 	// Chat apps only render a voice bubble for Ogg/Opus (Telegram SendVoice,
@@ -100,7 +101,7 @@ func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	// Return with Media containing the voice note and mark ResponseHandled so it
 	// is delivered immediately without LLM intervention. ForUser stays empty: the
 	// audio is the reply, so no duplicate text bubble is published.
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:          "TTS audio sent",
 		Media:           []string{ref},
 		ResponseHandled: true,

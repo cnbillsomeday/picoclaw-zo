@@ -16,6 +16,7 @@ import (
 	"github.com/cnbillsomeday/agent-a2a-platform/proactive"
 	"github.com/cnbillsomeday/agent-a2a-platform/wire"
 	"github.com/sipeed/picoclaw/pkg/config"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -85,54 +86,54 @@ func (t *A2ASendTool) Parameters() map[string]any {
 	}
 }
 
-func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
+func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	if t == nil || t.cfg == nil {
-		return ErrorResult("a2a_send: config is unavailable")
+		return toolshared.ErrorResult("a2a_send: config is unavailable")
 	}
 	to := wire.NormalizeAgentSlug(a2aStringArg(args, "to"))
 	text := a2aStringArg(args, "text")
 	if to == "" {
-		return ErrorResult("a2a_send: 'to' is required")
+		return toolshared.ErrorResult("a2a_send: 'to' is required")
 	}
 	if strings.TrimSpace(text) == "" {
-		return ErrorResult("a2a_send: 'text' is required")
+		return toolshared.ErrorResult("a2a_send: 'text' is required")
 	}
 
 	channelName, bc, settings, err := findEnabledA2AChannel(t.cfg)
 	if err != nil {
-		return ErrorResult("a2a_send: " + err.Error())
+		return toolshared.ErrorResult("a2a_send: " + err.Error())
 	}
 	if !a2aAllowed(bc, to) {
-		return ErrorResult(fmt.Sprintf("a2a_send: recipient %q is not in allow_from", to))
+		return toolshared.ErrorResult(fmt.Sprintf("a2a_send: recipient %q is not in allow_from", to))
 	}
 	if settings.DryRun {
-		return SilentResult(fmt.Sprintf("a2a_send: dry_run is enabled; message to %s was not sent", to))
+		return toolshared.SilentResult(fmt.Sprintf("a2a_send: dry_run is enabled; message to %s was not sent", to))
 	}
 	if !settings.signEnabled() {
-		return ErrorResult("a2a_send: signing is disabled; proactive sends require signatures")
+		return toolshared.ErrorResult("a2a_send: signing is disabled; proactive sends require signatures")
 	}
 	baseURL := strings.TrimSpace(settings.BaseURL)
 	if baseURL == "" {
-		return ErrorResult("a2a_send: base_url is required")
+		return toolshared.ErrorResult("a2a_send: base_url is required")
 	}
 	if err := wire.ValidateBaseURL(baseURL); err != nil {
-		return ErrorResult("a2a_send: " + err.Error())
+		return toolshared.ErrorResult("a2a_send: " + err.Error())
 	}
 
 	// Preferred path: hand the message to the live channel so the per-peer
 	// rate limit, dry-run, signing and clock gates are exactly the ones
 	// automatic replies obey.
-	sessionKey := ToolSessionKey(ctx)
+	sessionKey := toolshared.ToolSessionKey(ctx)
 	if sender, ok := lookupProactiveSender(channelName); ok {
 		ids, err := sender.SendProactive(ctx, to, text, sessionKey)
 		if err != nil {
-			return ErrorResult("a2a_send: " + err.Error())
+			return toolshared.ErrorResult("a2a_send: " + err.Error())
 		}
 		if len(ids) == 0 {
-			return SilentResult(fmt.Sprintf(
+			return toolshared.SilentResult(fmt.Sprintf(
 				"a2a_send: message to %s was suppressed (rate limit, dry_run or empty content)", to))
 		}
-		return SilentResult(fmt.Sprintf(
+		return toolshared.SilentResult(fmt.Sprintf(
 			"a2a_send: sent %d message(s) to %s (first id=%s)", len(ids), to, ids[0]))
 	}
 
@@ -144,11 +145,11 @@ func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 	}
 	signer, err := wire.LoadSigner(expandA2AHome(keyFile))
 	if err != nil {
-		return ErrorResult("a2a_send: load key_file: " + err.Error())
+		return toolshared.ErrorResult("a2a_send: load key_file: " + err.Error())
 	}
 	token := strings.TrimSpace(settings.Token)
 	if token == "" {
-		return ErrorResult("a2a_send: token is required")
+		return toolshared.ErrorResult("a2a_send: token is required")
 	}
 	timeout := time.Duration(settings.HTTPTimeoutSec) * time.Second
 	if timeout <= 0 {
@@ -161,7 +162,7 @@ func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 
 	api := client.New(baseURL, token, timeout)
 	if err := checkClockSkewBestEffort(ctx, api, maxClockSkewForSend); err != nil {
-		return ErrorResult("a2a_send: " + err.Error())
+		return toolshared.ErrorResult("a2a_send: " + err.Error())
 	}
 	chunks := wire.SplitMessage(text, maxChars)
 	ids := make([]string, 0, len(chunks))
@@ -171,7 +172,7 @@ func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 			BaseBackoff: time.Second,
 		})
 		if err != nil {
-			return ErrorResult(fmt.Sprintf(
+			return toolshared.ErrorResult(fmt.Sprintf(
 				"a2a_send: chunk %d/%d failed after %d sent: %v",
 				i+1, len(chunks), len(ids), err,
 			))
@@ -179,9 +180,9 @@ func (t *A2ASendTool) Execute(ctx context.Context, args map[string]any) *ToolRes
 		ids = append(ids, result.MessageID)
 	}
 	if len(ids) > 0 {
-		wire.MarkExplicitSend(ToolSessionKey(ctx), to)
+		wire.MarkExplicitSend(toolshared.ToolSessionKey(ctx), to)
 	}
-	return SilentResult(fmt.Sprintf(
+	return toolshared.SilentResult(fmt.Sprintf(
 		"a2a_send: sent %d message(s) to %s (first id=%s)",
 		len(ids), to, ids[0],
 	))

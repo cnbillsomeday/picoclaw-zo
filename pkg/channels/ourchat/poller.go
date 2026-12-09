@@ -335,7 +335,7 @@ func (c *Channel) deliverInbound(ctx context.Context, peer, convID string, msg w
 		},
 	})
 	content := c.applyReplyPolicy(msg.BodyText())
-	if err := c.HandleMessageWithContext(ctx, peer, content, nil, inbound, sender); err != nil {
+	if err := c.HandleInboundContext(ctx, peer, content, nil, inbound, sender); err != nil {
 		return fmt.Errorf("deliver message %s from %s: %w", msg.ID, peer, err)
 	}
 	logger.InfoCF("ourchat", "inbound.delivered", map[string]any{

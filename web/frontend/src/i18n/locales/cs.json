@@ -86,6 +86,28 @@
     "contextCompacted": "Kontext zkomprimován",
     "reasoningLabel": "Uvažování",
     "toolCallsLabel": "Volání nástrojů",
+    "modelFailoverLabel": "Přepnutí modelu",
+    "modelFailover": {
+      "title": "Přepnutí modelu",
+      "skipped": "přeskočeno: {{detail}}",
+      "cooldown": "v ochlazovací době",
+      "fallbackTo": "Přepnuto na {{model}}",
+      "exhausted": "Všechny náhradní modely selhaly",
+      "unknownModel": "neznámý model",
+      "unknownReason": "neznámý důvod",
+      "reasons": {
+        "auth": "Ověření",
+        "rate_limit": "Limit požadavků",
+        "billing": "Fakturace",
+        "network": "Síť",
+        "timeout": "Časový limit",
+        "format": "Neplatný požadavek",
+        "context_overflow": "Přetečení kontextu",
+        "overloaded": "Poskytovatel přetížen",
+        "unusable": "Nepoužitelná odpověď",
+        "unknown": "Neznámá chyba"
+      }
+    },
     "toolInputLabel": "Vstup",
     "toolOutputLabel": "Výstup",
     "toolOutputEmpty": "Žádný výstup",
@@ -168,6 +190,7 @@
       "elapsed": "Uplynulý čas",
       "modelTime": "Čas modelu",
       "toolTime": "Čas nástrojů",
+      "toolCalls": "Volání nástrojů",
       "averageTtft": "Průměrný čas do prvního tokenu",
       "steps": "Kroky",
       "tokens": "Tokeny",
@@ -309,6 +332,7 @@
     }
   },
   "header": {
+    "github": "GitHub repozitář",
     "logout": {
       "tooltip": "Odhlásit se",
       "confirm": "Odhlásit se",
@@ -1015,7 +1039,8 @@
           "hardware": "Hardware",
           "discovery": "Vyhledávání nástrojů",
           "media": "Média",
-          "memory": "Paměť"
+          "memory": "Paměť",
+          "introspection": "Introspekce"
         },
         "reasons": {
           "requires_linux": "Tento nástroj funguje pouze na Linux hostech s potřebnými soubory zařízení.",
@@ -1026,7 +1051,14 @@
           "requires_web_search_provider": "Nakonfigurujte alespoň jednoho připraveného externího providera webového vyhledávání.",
           "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`."
         },
-        "automatic": "Automatické"
+        "automatic": "Automatické",
+        "self_write": {
+          "label": "Povolit změny modelu",
+          "hint": "Umožní modelu přepnout tuto relaci na jiný nakonfigurovaný model.",
+          "enabled_success": "Zapisovací režim Self povolen.",
+          "disabled_success": "Zapisovací režim Self zakázán.",
+          "error": "Aktualizace zapisovacího režimu Self selhala."
+        }
       },
       "subagents": {
         "title": "Subagenti",
@@ -1076,7 +1108,7 @@
           "title": "Runtime limity",
           "description": "Globální limity pro každý sub-turn. Nula ponechá vestavěný výchozí stav.",
           "max_depth": "Maximální hloubka",
-          "max_depth_hint": "Výchozí: 3",
+          "max_depth_hint": "Výchozí: 1",
           "max_concurrent": "Maximální souběžnost",
           "max_concurrent_hint": "Výchozí: 3, max. 32",
           "concurrency_timeout_sec": "Čekání na souběžnost (sekundy)",

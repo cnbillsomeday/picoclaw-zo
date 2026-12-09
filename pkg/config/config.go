@@ -68,6 +68,27 @@ type EvolutionConfig struct {
 	MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 	ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 	ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+	// Cadence for the after_turn trigger. The cold path waits for enough
+	// turns or tool calls, then for the workspace to stay idle, and never
+	// more often than IntervalHours. Zero disables a threshold.
+	ReviewEveryTurns     int `json:"review_every_turns"`
+	ReviewEveryToolCalls int `json:"review_every_tool_calls"`
+	MinIdleMinutes       int `json:"min_idle_minutes"`
+	IntervalHours        int `json:"interval_hours"`
+
+	// Model optionally routes evolution clustering, judging, and drafting to a
+	// cheaper auxiliary model. Empty uses the agent's default model.
+	Model string `json:"model,omitempty"`
+	// MaxInputChars bounds the characters sent to the provider per evolution
+	// request. Zero disables the bound.
+	MaxInputChars int `json:"max_input_chars"`
+	// MaxCallsPerRun bounds LLM calls in one cold path. Zero disables the cap.
+	MaxCallsPerRun int `json:"max_calls_per_run"`
+	// SkipWhenBusy makes a cold path fall back to heuristics while another
+	// cold path is already waiting on the provider.
+	SkipWhenBusy bool `json:"skip_when_busy"`
+
 	// Deprecated: use MinTaskCount.
 	MinCaseCount int `json:"min_case_count,omitempty"`
 	// Deprecated: use MinSuccessRatio.
@@ -83,6 +104,15 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio float64  `json:"min_success_ratio,omitempty"`
 		ColdPathTrigger string   `json:"cold_path_trigger,omitempty"`
 		ColdPathTimes   []string `json:"cold_path_times,omitempty"`
+
+		ReviewEveryTurns     int    `json:"review_every_turns"`
+		ReviewEveryToolCalls int    `json:"review_every_tool_calls"`
+		MinIdleMinutes       int    `json:"min_idle_minutes"`
+		IntervalHours        int    `json:"interval_hours"`
+		Model                string `json:"model,omitempty"`
+		MaxInputChars        int    `json:"max_input_chars"`
+		MaxCallsPerRun       int    `json:"max_calls_per_run"`
+		SkipWhenBusy         bool   `json:"skip_when_busy"`
 	}{
 		Enabled:         c.Enabled,
 		Mode:            c.Mode,
@@ -91,6 +121,15 @@ func (c EvolutionConfig) MarshalJSON() ([]byte, error) {
 		MinSuccessRatio: c.EffectiveMinSuccessRatio(),
 		ColdPathTrigger: strings.TrimSpace(c.ColdPathTrigger),
 		ColdPathTimes:   c.EffectiveColdPathTimes(),
+
+		ReviewEveryTurns:     c.EffectiveReviewEveryTurns(),
+		ReviewEveryToolCalls: c.EffectiveReviewEveryToolCalls(),
+		MinIdleMinutes:       c.EffectiveMinIdleMinutes(),
+		IntervalHours:        c.EffectiveIntervalHours(),
+		Model:                strings.TrimSpace(c.Model),
+		MaxInputChars:        c.EffectiveMaxInputChars(),
+		MaxCallsPerRun:       c.EffectiveMaxCallsPerRun(),
+		SkipWhenBusy:         c.SkipWhenBusy,
 	}
 	if !out.Enabled {
 		out.Mode = ""
@@ -167,6 +206,30 @@ func (c EvolutionConfig) EffectiveMinSuccessRatio() float64 {
 	return 0.7
 }
 
+func (c EvolutionConfig) EffectiveReviewEveryTurns() int {
+	return max(0, c.ReviewEveryTurns)
+}
+
+func (c EvolutionConfig) EffectiveReviewEveryToolCalls() int {
+	return max(0, c.ReviewEveryToolCalls)
+}
+
+func (c EvolutionConfig) EffectiveMinIdleMinutes() int {
+	return max(0, c.MinIdleMinutes)
+}
+
+func (c EvolutionConfig) EffectiveIntervalHours() int {
+	return max(0, c.IntervalHours)
+}
+
+func (c EvolutionConfig) EffectiveMaxInputChars() int {
+	return max(0, c.MaxInputChars)
+}
+
+func (c EvolutionConfig) EffectiveMaxCallsPerRun() int {
+	return max(0, c.MaxCallsPerRun)
+}
+
 func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 	out := make([]string, 0, len(c.ColdPathTimes))
 	for _, value := range c.ColdPathTimes {
@@ -177,10 +240,6 @@ func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 		out = append(out, value)
 	}
 	return out
-}
-
-func (c EvolutionConfig) AutoAppliesDrafts() bool {
-	return c.EffectiveMode() == "apply"
 }
 
 // IsolationConfig controls subprocess isolation for commands started by PicoClaw.
@@ -223,8 +282,11 @@ func (c *Config) FilterSensitiveData(content string) string {
 }
 
 type HooksConfig struct {
-	Enabled   bool                         `json:"enabled"`
-	Defaults  HookDefaultsConfig           `json:"defaults,omitempty"`
+	Enabled  bool               `json:"enabled"`
+	Defaults HookDefaultsConfig `json:"defaults,omitempty"`
+	// Deprecated: Builtins is a no-op; in-process hook factories are no longer
+	// supported. The field is kept so existing configs that contain hooks.builtins
+	// are still accepted rather than failing the unknown-field check.
 	Builtins  map[string]BuiltinHookConfig `json:"builtins,omitempty"`
 	Processes map[string]ProcessHookConfig `json:"processes,omitempty"`
 }
@@ -619,6 +681,12 @@ const (
 	DefaultLoopDetectionCriticalThreshold = 6
 	DefaultLoopDetectionWindowSize        = 20
 
+	DefaultLoopDetectionFailureRepeatThreshold   = 3
+	DefaultLoopDetectionFailureCriticalThreshold = 8
+
+	DefaultLoopDetectionMaxWebSearches = 50
+	DefaultLoopDetectionMaxSubagents   = 50
+
 	// DefaultMaxToolBudgetWarningRatio is the share of max_tool_iterations after
 	// which the model gets a one-time checkpoint notice.
 	DefaultMaxToolBudgetWarningRatio = 0.75
@@ -628,13 +696,23 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls.
-// It is disabled by default to preserve the existing tool-loop behavior.
+// LoopDetectionConfig controls detection of consecutive identical tool calls
+// (same arguments and same result) and of one tool failing over and over,
+// whatever its arguments. It also caps the web searches and subagent spawns of
+// a single turn (0 disables a cap).
+// It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
-	Enabled           bool `json:"enabled"            env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
-	RepeatThreshold   int  `json:"repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
-	CriticalThreshold int  `json:"critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
-	WindowSize        int  `json:"window_size"        env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
+	RepeatThreshold          int  `json:"repeat_threshold"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_REPEAT_THRESHOLD"`
+	CriticalThreshold        int  `json:"critical_threshold"         env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_CRITICAL_THRESHOLD"`
+	WindowSize               int  `json:"window_size"                env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_WINDOW_SIZE"`
+	FailureRepeatThreshold   int  `json:"failure_repeat_threshold"   env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_REPEAT_THRESHOLD"`
+	FailureCriticalThreshold int  `json:"failure_critical_threshold" env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_FAILURE_CRITICAL_THRESHOLD"`
+	MaxWebSearches           int  `json:"max_web_searches"           env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_WEB_SEARCHES"`
+	MaxSubagents             int  `json:"max_subagents"              env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_MAX_SUBAGENTS"`
+	// ExemptTools lists extra tools that legitimately repeat an identical call
+	// (pollers); they add to the built-in spawn_status and *_poll exemptions.
+	ExemptTools []string `json:"exempt_tools,omitempty"`
 }
 
 // ValidateBudgetWarningRatio checks the budget warning ratios
@@ -678,6 +756,12 @@ func (c LoopDetectionConfig) Normalized() LoopDetectionConfig {
 		if c.WindowSize < c.CriticalThreshold {
 			c.WindowSize = c.CriticalThreshold
 		}
+	}
+	if c.FailureRepeatThreshold < 2 {
+		c.FailureRepeatThreshold = DefaultLoopDetectionFailureRepeatThreshold
+	}
+	if c.FailureCriticalThreshold <= c.FailureRepeatThreshold {
+		c.FailureCriticalThreshold = max(DefaultLoopDetectionFailureCriticalThreshold, c.FailureRepeatThreshold+1)
 	}
 	return c
 }
@@ -1606,13 +1690,34 @@ type CronToolsConfig struct {
 // shell-construct deny patterns and the AST risk classifier. Hardline patterns
 // and CustomDenyPatterns still apply when it is false.
 type ExecConfig struct {
-	ToolConfig          `         envPrefix:"PICOCLAW_TOOLS_EXEC_"`
-	EnableDenyPatterns  bool     `                                 json:"enable_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
-	AllowRemote         bool     `                                 json:"allow_remote"          env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
-	CustomDenyPatterns  []string `                                 json:"custom_deny_patterns"  env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
-	CustomAllowPatterns []string `                                 json:"custom_allow_patterns" env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
-	TimeoutSeconds      int      `                                 json:"timeout_seconds"       env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
-	MaxOutputChars      int      `                                 json:"max_output_chars"      env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
+	ToolConfig `envPrefix:"PICOCLAW_TOOLS_EXEC_"`
+	// EnableDenyPatterns is the deprecated combined switch. It is still honored
+	// when the specific toggles below are unset. Prefer DefaultDenyEnabled and
+	// RiskClassifierEnabled.
+	EnableDenyPatterns bool `json:"enable_deny_patterns" env:"PICOCLAW_TOOLS_EXEC_ENABLE_DENY_PATTERNS"`
+	// DefaultDenyEnabled controls the built-in shell-construct deny set. When
+	// nil, EnableDenyPatterns is used.
+	DefaultDenyEnabled *bool `json:"default_deny_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_DEFAULT_DENY_ENABLED"`
+	// RiskClassifierEnabled controls the AST risk classifier. When nil,
+	// EnableDenyPatterns is used.
+	RiskClassifierEnabled *bool    `json:"risk_classifier_enabled,omitempty" env:"PICOCLAW_TOOLS_EXEC_RISK_CLASSIFIER_ENABLED"`
+	AllowRemote           bool     `json:"allow_remote"                      env:"PICOCLAW_TOOLS_EXEC_ALLOW_REMOTE"`
+	CustomDenyPatterns    []string `json:"custom_deny_patterns"              env:"PICOCLAW_TOOLS_EXEC_CUSTOM_DENY_PATTERNS"`
+	CustomAllowPatterns   []string `json:"custom_allow_patterns"             env:"PICOCLAW_TOOLS_EXEC_CUSTOM_ALLOW_PATTERNS"`
+	// CommandRules is the unified allow/deny list. Each entry maps a
+	// full-command regular expression to "allow" or "deny". Deny wins over
+	// allow. An allow rule exempts the default deny set, the risk classifier
+	// and the unknown-command approval gate; hardline rules, custom deny
+	// patterns and the workspace boundary still apply. JSON only.
+	CommandRules []ExecCommandRule `json:"command_rules,omitempty" yaml:"-" env:"-"`
+	// RiskOverrides extends the built-in command risk table from configuration.
+	// Each entry maps a regular expression, matched against the whole normalized
+	// command, to a risk level. A command absent from the table becomes known at
+	// that level; a known command is raised to it. JSON only: the list shape has
+	// no environment representation.
+	RiskOverrides  []ExecRiskOverride `json:"risk_overrides,omitempty" yaml:"-" env:"-"`
+	TimeoutSeconds int                `json:"timeout_seconds"                   env:"PICOCLAW_TOOLS_EXEC_TIMEOUT_SECONDS"`  // 0 means use default (180s)
+	MaxOutputChars int                `json:"max_output_chars"                  env:"PICOCLAW_TOOLS_EXEC_MAX_OUTPUT_CHARS"` // 0 means use default (50000 chars)
 
 	// RiskThreshold is the highest risk level allowed when the built-in
 	// dangerous-command guard is enabled: low, medium, high or critical.
@@ -1635,6 +1740,40 @@ type ExecConfig struct {
 	// variable names inherited by exec child processes. Use explicit names,
 	// never wildcards: allowlisting a secret exposes it to every command.
 	EnvAllowlist []string `json:"env_allowlist,omitempty" yaml:"-" env:"PICOCLAW_TOOLS_EXEC_ENV_ALLOWLIST"`
+}
+
+// ExecRiskOverride is one operator-defined entry in the exec risk table.
+// Pattern is a regular expression matched against the whole normalized command;
+// Level is one of low, medium, high or critical.
+type ExecRiskOverride struct {
+	Pattern string `json:"pattern"`
+	Level   string `json:"level"`
+}
+
+// ExecCommandRule is one operator-defined allow or deny rule. Pattern is a
+// regular expression matched against the whole normalized command; Action is
+// "allow" or "deny".
+type ExecCommandRule struct {
+	Pattern string `json:"pattern"`
+	Action  string `json:"action"`
+}
+
+// IsDefaultDenyEnabled reports whether the built-in shell-construct deny set is
+// active, honoring the deprecated combined switch.
+func (c ExecConfig) IsDefaultDenyEnabled() bool {
+	if c.DefaultDenyEnabled != nil {
+		return *c.DefaultDenyEnabled
+	}
+	return c.EnableDenyPatterns
+}
+
+// IsRiskClassifierEnabled reports whether the AST risk classifier is active,
+// honoring the deprecated combined switch.
+func (c ExecConfig) IsRiskClassifierEnabled() bool {
+	if c.RiskClassifierEnabled != nil {
+		return *c.RiskClassifierEnabled
+	}
+	return c.EnableDenyPatterns
 }
 
 // DefaultExecTimeoutSeconds is the foreground command timeout used when
@@ -1719,7 +1858,8 @@ type SkillsToolsConfig struct {
 	// Deprecated: use registries.github instead.
 	Github                SkillsGithubConfig `yaml:"github,omitempty" json:"github"`
 	MaxConcurrentSearches int                `yaml:"-"                json:"max_concurrent_searches" env:"PICOCLAW_TOOLS_SKILLS_MAX_CONCURRENT_SEARCHES"`
-	SearchCache           SearchCacheConfig  `yaml:"-"                json:"search_cache"`
+	// Deprecated: search_cache is no longer used; field retained for backward config compatibility only.
+	SearchCache SearchCacheConfig `yaml:"-" json:"search_cache"`
 }
 
 type MediaCleanupConfig struct {
@@ -1766,6 +1906,23 @@ type ImageGenerateToolConfig struct {
 }
 
 const (
+	// DefaultLoadVideoTimeoutSeconds bounds one load_video model request.
+	DefaultLoadVideoTimeoutSeconds = 180
+	// DefaultLoadVideoTemperature keeps video descriptions close to deterministic.
+	DefaultLoadVideoTemperature = 0.1
+)
+
+// LoadVideoToolConfig configures load_video. The tool is off by default and
+// posts the clip to ModelName (a model_list entry speaking OpenAI-style chat
+// completions with video_url parts); empty falls back to the agent's own model.
+type LoadVideoToolConfig struct {
+	ToolConfig     `         yaml:"-" envPrefix:"PICOCLAW_TOOLS_LOAD_VIDEO_"`
+	ModelName      string   `                                                json:"model_name,omitempty"      env:"PICOCLAW_TOOLS_LOAD_VIDEO_MODEL_NAME"`
+	TimeoutSeconds int      `                                                json:"timeout_seconds,omitempty" env:"PICOCLAW_TOOLS_LOAD_VIDEO_TIMEOUT_SECONDS"`
+	Temperature    *float64 `                                                json:"temperature,omitempty"`
+}
+
+const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
 	ReadFileModeAuto  = "auto"
@@ -1797,12 +1954,6 @@ type ToolsConfig struct {
 	// Content shorter than this will be returned unchanged for performance.
 	// Default: 8
 	FilterMinLength int `json:"filter_min_length" yaml:"-" env:"PICOCLAW_TOOLS_FILTER_MIN_LENGTH"`
-	// MaxInlineResultChars caps how much tool-result text stays inline in the
-	// model context. Larger results are saved as workspace artifacts and kept
-	// inline as a bounded head+tail preview plus a pointer to the full artifact.
-	// The limit is counted in Unicode characters (Go runes), not bytes.
-	// Default: 16384. A non-positive value disables the protection.
-	MaxInlineResultChars int `json:"max_inline_result_chars" yaml:"-" env:"PICOCLAW_TOOLS_MAX_INLINE_RESULT_CHARS"`
 	// ArtifactMaxFiles caps how many files are kept in each artifact directory
 	// (for example <workspace>/.artifacts/tool and .artifacts/mcp) after
 	// age-based pruning. Default: 128. A non-positive value disables the count
@@ -1825,6 +1976,7 @@ type ToolsConfig struct {
 	InstallSkill        ToolConfig              `json:"install_skill"          yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_INSTALL_SKILL_"`
 	ListDir             ToolConfig              `json:"list_dir"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LIST_DIR_"`
 	LoadImage           ToolConfig              `json:"load_image"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_LOAD_IMAGE_"`
+	LoadVideo           LoadVideoToolConfig     `json:"load_video"             yaml:"-"`
 	Message             MessageToolsConfig      `json:"message"                yaml:"-"`
 	Reaction            ToolConfig              `json:"reaction"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_REACTION_"`
 	ReadFile            ReadFileToolConfig      `json:"read_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_READ_FILE_"`
@@ -1839,6 +1991,8 @@ type ToolsConfig struct {
 	Todo                ToolConfig              `json:"todo"                   yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_TODO_"`
 	WebFetch            ToolConfig              `json:"web_fetch"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WEB_FETCH_"`
 	WriteFile           ToolConfig              `json:"write_file"             yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_WRITE_FILE_"`
+
+	Self SelfToolConfig `json:"self" yaml:"-"`
 }
 
 // IsFilterSensitiveDataEnabled returns true if sensitive data filtering is enabled
@@ -1852,17 +2006,6 @@ func (c *ToolsConfig) GetFilterMinLength() int {
 		return 8
 	}
 	return c.FilterMinLength
-}
-
-// DefaultMaxInlineResultChars is the default cap, in runes, on how much
-// tool-result text stays inline in model context. Larger results are spilled to
-// a workspace artifact.
-const DefaultMaxInlineResultChars = 16 * 1024
-
-// GetMaxInlineResultChars returns the inline tool-result cap in runes.
-// A non-positive value disables large-result artifact persistence.
-func (c *ToolsConfig) GetMaxInlineResultChars() int {
-	return c.MaxInlineResultChars
 }
 
 const (
@@ -1886,6 +2029,8 @@ func (c *ToolsConfig) GetArtifactMaxAge() time.Duration {
 	return time.Duration(c.ArtifactMaxAgeHours) * time.Hour
 }
 
+// SearchCacheConfig is retained solely for backward JSON config compatibility.
+// The search cache has been removed; these fields are parsed but ignored.
 type SearchCacheConfig struct {
 	MaxSize    int `json:"max_size"    env:"PICOCLAW_SKILLS_SEARCH_CACHE_MAX_SIZE"`
 	TTLSeconds int `json:"ttl_seconds" env:"PICOCLAW_SKILLS_SEARCH_CACHE_TTL_SECONDS"`
@@ -2019,6 +2164,31 @@ type MCPServerConfig struct {
 	// concurrently when the model emits several in one response. Off by default:
 	// the server must tolerate overlapping requests.
 	SupportsParallelToolCalls bool `json:"supports_parallel_tool_calls,omitempty"`
+	// AllowTools, when non-empty, restricts this server's registered tools to
+	// the listed raw MCP tool names (case-insensitive). Every other tool the
+	// server exposes is ignored. An empty list means "allow all".
+	AllowTools []string `json:"allow_tools,omitempty"`
+	// ExcludeTools removes the listed raw MCP tool names (case-insensitive)
+	// from registration. Applied after AllowTools, so an exclude always wins
+	// over an allow on the same name.
+	ExcludeTools []string `json:"exclude_tools,omitempty"`
+}
+
+// FilteredToolNameSet normalizes a list of tool names into a lower-cased set
+// for case-insensitive matching against raw MCP tool names.
+func FilteredToolNameSet(names []string) map[string]struct{} {
+	if len(names) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		trimmed := strings.ToLower(strings.TrimSpace(name))
+		if trimmed == "" {
+			continue
+		}
+		set[trimmed] = struct{}{}
+	}
+	return set
 }
 
 // MCPConfig defines configuration for all MCP servers
@@ -2063,7 +2233,7 @@ func LoadConfig(path string) (*Config, error) {
 		e = wrapJSONError(data, e, "config.json")
 		logger.ErrorCF(
 			"config",
-			formatDiagnosticLogMessage("Malformed config file", e),
+			"Malformed config file: "+e.Error(),
 			map[string]any{"path": path},
 		)
 		return nil, e
@@ -2076,121 +2246,6 @@ func LoadConfig(path string) (*Config, error) {
 	// Load config based on detected version
 	var cfg *Config
 	switch versionInfo.Version {
-	case 0:
-		logger.InfoF(
-			"config migrate start",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
-		if err = validateLegacyConfigDiagnostics(data); err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		var m map[string]any
-		m, err = loadConfigMap(path)
-		if err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		migrateErr := migrateV0ToV1(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V0→V1 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV1ToV2(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V1→V2 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV2ToV3(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V2→V3 migration failed: %w", migrateErr)
-		}
-
-		var migrated []byte
-		migrated, err = json.Marshal(m)
-		if err != nil {
-			return nil, err
-		}
-
-		cfg, err = loadConfig(migrated)
-		if err != nil {
-			return nil, err
-		}
-
-		err = MakeBackup(path)
-		if err != nil {
-			return nil, err
-		}
-
-		defer func(cfg *Config) {
-			_ = SaveConfig(path, cfg)
-		}(cfg)
-	case 1:
-		// V1→V3 migration: rename channels→channel_list, infer Enabled, migrate channel configs
-		logger.InfoF(
-			"config migrate start",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
-		if err = validateLegacyConfigDiagnostics(data); err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		var m map[string]any
-		m, err = loadConfigMap(path)
-		if err != nil {
-			logger.ErrorCF(
-				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-
-		migrateErr := migrateV1ToV2(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V1→V2 migration failed: %w", migrateErr)
-		}
-		migrateErr = migrateV2ToV3(m)
-		if migrateErr != nil {
-			return nil, fmt.Errorf("V2→V3 migration failed: %w", migrateErr)
-		}
-
-		var migrated []byte
-		migrated, err = json.Marshal(m)
-		if err != nil {
-			return nil, err
-		}
-
-		cfg, err = loadConfig(migrated)
-		if err != nil {
-			return nil, err
-		}
-
-		err = MakeBackup(path)
-		if err != nil {
-			return nil, err
-		}
-
-		defer func(cfg *Config) {
-			_ = SaveConfig(path, cfg)
-		}(cfg)
-		logger.InfoF(
-			"config migrate success",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
 	case 2:
 		// V2→V3 migration: rename channels→channel_list, convert flat→nested
 		logger.InfoF(
@@ -2200,7 +2255,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err = validateLegacyConfigDiagnostics(data); err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2210,7 +2265,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2249,7 +2304,7 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			logger.ErrorCF(
 				"config",
-				formatDiagnosticLogMessage("Failed to load config", err),
+				"Failed to load config: "+err.Error(),
 				map[string]any{"path": path},
 			)
 			return nil, err
@@ -2553,66 +2608,27 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			suffix := fmt.Sprintf("__key_%d", i)
 			expandedName := originalName + suffix
 
-			// Create a copy for the additional key
-			additionalEntry := &ModelConfig{
-				ModelName:           expandedName,
-				Provider:            m.Provider,
-				Model:               m.Model,
-				APIBase:             m.APIBase,
-				APIKeys:             SimpleSecureStrings(keys[i]),
-				Proxy:               m.Proxy,
-				AuthMethod:          m.AuthMethod,
-				ConnectMode:         m.ConnectMode,
-				Workspace:           m.Workspace,
-				RPM:                 m.RPM,
-				MaxTokensField:      m.MaxTokensField,
-				RequestTimeout:      m.RequestTimeout,
-				ProviderSort:        m.ProviderSort,
-				MaxTokens:           m.MaxTokens,
-				Temperature:         m.Temperature,
-				ContextWindow:       m.ContextWindow,
-				ThinkingLevel:       m.ThinkingLevel,
-				ToolSchemaTransform: m.ToolSchemaTransform,
-				Streaming:           m.Streaming,
-				ExtraBody:           m.ExtraBody,
-				CustomHeaders:       m.CustomHeaders,
-				UserAgent:           m.UserAgent,
-				SessionHeader:       m.SessionHeader,
-				isVirtual:           true,
-			}
-			expanded = append(expanded, additionalEntry)
+			// Clone all shared fields; then apply per-key overrides.
+			// Fields deliberately absent from the original literal are reset:
+			// virtual copies are never directly enabled and have no fallbacks.
+			additionalEntry := *m
+			additionalEntry.ModelName = expandedName
+			additionalEntry.APIKeys = SimpleSecureStrings(keys[i])
+			additionalEntry.isVirtual = true
+			additionalEntry.Enabled = false
+			additionalEntry.Fallbacks = nil
+			additionalEntry.generatedFallbacks = nil
+			expanded = append(expanded, &additionalEntry)
 			fallbackNames = append(fallbackNames, expandedName)
 		}
 
 		// Create the primary entry with fallbacks. It keeps the original
 		// APIKeys (APIKey() still returns the first one) so that SaveConfig
 		// persists every key, including enc:// and file:// references.
-		primaryEntry := &ModelConfig{
-			ModelName:           originalName,
-			Provider:            m.Provider,
-			Model:               m.Model,
-			APIBase:             m.APIBase,
-			Proxy:               m.Proxy,
-			AuthMethod:          m.AuthMethod,
-			ConnectMode:         m.ConnectMode,
-			Workspace:           m.Workspace,
-			RPM:                 m.RPM,
-			MaxTokensField:      m.MaxTokensField,
-			RequestTimeout:      m.RequestTimeout,
-			ProviderSort:        m.ProviderSort,
-			MaxTokens:           m.MaxTokens,
-			Temperature:         m.Temperature,
-			ContextWindow:       m.ContextWindow,
-			ThinkingLevel:       m.ThinkingLevel,
-			ToolSchemaTransform: m.ToolSchemaTransform,
-			Streaming:           m.Streaming,
-			ExtraBody:           m.ExtraBody,
-			CustomHeaders:       m.CustomHeaders,
-			UserAgent:           m.UserAgent,
-			SessionHeader:       m.SessionHeader,
-			APIKeys:             m.APIKeys,
-			Enabled:             m.Enabled,
-		}
+		primaryEntry := *m
+		primaryEntry.isVirtual = false
+		primaryEntry.generatedFallbacks = nil
+		primaryEntry.Fallbacks = nil
 
 		// Prepend new fallbacks to existing ones
 		if len(fallbackNames) > 0 {
@@ -2622,71 +2638,8 @@ func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
 			primaryEntry.Fallbacks = m.Fallbacks
 		}
 
-		expanded = append(expanded, primaryEntry)
+		expanded = append(expanded, &primaryEntry)
 	}
 
 	return expanded
-}
-
-func (t *ToolsConfig) IsToolEnabled(name string) bool {
-	switch name {
-	case "todo":
-		return t.Todo.Enabled
-	case "web":
-		return t.Web.Enabled
-	case "cron":
-		return t.Cron.Enabled
-	case "exec":
-		return t.Exec.Enabled
-	case "skills":
-		return t.Skills.Enabled
-	case "media_cleanup":
-		return t.MediaCleanup.Enabled
-	case "append_file":
-		return t.AppendFile.Enabled
-	case "edit_file":
-		return t.EditFile.Enabled
-	case "find_skills":
-		return t.FindSkills.Enabled
-	case "i2c":
-		return t.I2C.Enabled
-	case "image_generate":
-		return t.ImageGenerate.Enabled
-	case "install_skill":
-		return t.InstallSkill.Enabled
-	case "list_dir":
-		return t.ListDir.Enabled
-	case "load_image":
-		return t.LoadImage.Enabled
-	case "message":
-		return t.Message.Enabled
-	case "reaction":
-		return t.Reaction.Enabled
-	case "read_file":
-		return t.ReadFile.Enabled
-	case "search_files":
-		return t.SearchFiles.Enabled
-	case "serial":
-		return t.Serial.Enabled
-	case "spawn":
-		return t.Spawn.Enabled
-	case "spawn_status":
-		return t.SpawnStatus.Enabled
-	case "spi":
-		return t.SPI.Enabled
-	case "subagent":
-		return t.Subagent.Enabled
-	case "web_fetch":
-		return t.WebFetch.Enabled
-	case "send_file":
-		return t.SendFile.Enabled
-	case "send_tts":
-		return t.SendTTS.Enabled
-	case "write_file":
-		return t.WriteFile.Enabled
-	case "mcp":
-		return t.MCP.Enabled
-	default:
-		return true
-	}
 }

@@ -94,14 +94,6 @@ func closeRuntimeEventLoggerSubscription(sub runtimeevents.Subscription) {
 	}
 }
 
-func newRuntimeEventLogger(cfg *config.Config) *runtimeEventLogger {
-	logCfg := config.EffectiveEventLoggingConfig(cfg)
-	if !logCfg.Enabled {
-		return nil
-	}
-	return newRuntimeEventLoggerFromConfig(logCfg)
-}
-
 func newRuntimeEventLoggerFromConfig(logCfg config.EventLoggingConfig) *runtimeEventLogger {
 	return &runtimeEventLogger{cfg: logCfg}
 }
@@ -322,6 +314,7 @@ func appendRuntimeEventPayloadSummary(fields map[string]any, payload any) {
 		fields["hint_len"] = payload.HintLen
 	case SubTurnSpawnPayload:
 		fields["child_agent_id"] = payload.AgentID
+		fields["child_turn_id"] = payload.ChildID
 		fields["label"] = payload.Label
 	case SubTurnEndPayload:
 		fields["child_agent_id"] = payload.AgentID

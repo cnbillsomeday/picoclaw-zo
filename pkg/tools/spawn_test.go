@@ -5,15 +5,22 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // mockSpawner implements SubTurnSpawner for testing.
 type mockSpawner struct {
 	lastConfig SubTurnConfig
 	done       chan struct{}
+	nextID     string
 }
 
-func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*ToolResult, error) {
+func (m *mockSpawner) NextSubTurnID() string {
+	return m.nextID
+}
+
+func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	m.lastConfig = cfg
 	if m.done != nil {
 		close(m.done)
@@ -27,16 +34,14 @@ func (m *mockSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*Too
 			task = parts[1]
 		}
 	}
-	return &ToolResult{
+	return &toolshared.ToolResult{
 		ForLLM:  "Task completed: " + task,
 		ForUser: "Task completed",
 	}, nil
 }
 
 func TestSpawnTool_Execute_EmptyTask(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
-	tool := NewSpawnTool(manager)
+	tool := NewSpawnTool()
 
 	ctx := context.Background()
 
@@ -68,9 +73,7 @@ func TestSpawnTool_Execute_EmptyTask(t *testing.T) {
 }
 
 func TestSpawnTool_Execute_ValidTask(t *testing.T) {
-	provider := &MockLLMProvider{}
-	manager := NewSubagentManager(provider, "test-model", "/tmp/test")
-	tool := NewSpawnTool(manager)
+	tool := NewSpawnTool()
 	spawner := &mockSpawner{done: make(chan struct{})}
 	tool.SetSpawner(spawner)
 
@@ -100,18 +103,56 @@ func TestSpawnTool_Execute_ValidTask(t *testing.T) {
 	}
 }
 
-func TestSpawnTool_Execute_NilManager(t *testing.T) {
-	tool := NewSpawnTool(nil)
+func TestSpawnTool_AckReturnsChildHandle(t *testing.T) {
+	spawner := &mockSpawner{done: make(chan struct{}), nextID: "subturn-42"}
+	tool := NewSpawnTool()
+	tool.SetSpawner(spawner)
+
+	results := make(chan *toolshared.ToolResult, 1)
+	ack := tool.ExecuteAsync(
+		context.Background(),
+		map[string]any{"task": "write the report", "label": "pricing", "agent_id": "researcher"},
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
+	)
+	if ack == nil || ack.IsError {
+		t.Fatalf("spawn should be acknowledged, got: %+v", ack)
+	}
+	for _, want := range []string{
+		"child_id=subturn-42",
+		"status: running",
+		`label: "pricing"`,
+		"agent: researcher",
+	} {
+		if !strings.Contains(ack.ForLLM, want) {
+			t.Errorf("acknowledgement missing %q: %s", want, ack.ForLLM)
+		}
+	}
+
+	select {
+	case <-spawner.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the spawned subagent never ran")
+	}
+	if spawner.lastConfig.ChildID != "subturn-42" {
+		t.Errorf("ChildID = %q, want subturn-42", spawner.lastConfig.ChildID)
+	}
+	if spawner.lastConfig.Label != "pricing" {
+		t.Errorf("Label = %q, want pricing", spawner.lastConfig.Label)
+	}
+}
+
+func TestSpawnTool_Execute_NoSpawner(t *testing.T) {
+	tool := NewSpawnTool()
 
 	ctx := context.Background()
 	args := map[string]any{"task": "test task"}
 
 	result := tool.Execute(ctx, args)
 	if !result.IsError {
-		t.Error("Expected error for nil manager")
+		t.Error("Expected error when no spawner is set")
 	}
-	if !strings.Contains(result.ForLLM, "Subagent manager not configured") {
-		t.Errorf("Error message should mention manager not configured, got: %s", result.ForLLM)
+	if !strings.Contains(result.ForLLM, "spawner not configured") {
+		t.Errorf("Error message should mention spawner not configured, got: %s", result.ForLLM)
 	}
 }
 
@@ -141,7 +182,7 @@ func TestSubagentPromptText(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("spawn "+tt.name, func(t *testing.T) {
 			spawner := &mockSpawner{done: make(chan struct{})}
-			tool := NewSpawnTool(nil)
+			tool := NewSpawnTool()
 			tool.SetSpawner(spawner)
 
 			args := map[string]any{"task": task}
@@ -184,7 +225,7 @@ func TestSubagentPromptText(t *testing.T) {
 	for _, tt := range subagentTests {
 		t.Run("subagent "+tt.name, func(t *testing.T) {
 			spawner := &mockSpawner{}
-			tool := NewSubagentTool(nil)
+			tool := NewSubagentTool()
 			tool.SetSpawner(spawner)
 
 			args := map[string]any{"task": task}
@@ -203,19 +244,19 @@ func TestSubagentPromptText(t *testing.T) {
 // panickingSpawner panics inside SpawnSubTurn to exercise goroutine recovery.
 type panickingSpawner struct{}
 
-func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*ToolResult, error) {
+func (m *panickingSpawner) SpawnSubTurn(ctx context.Context, cfg SubTurnConfig) (*toolshared.ToolResult, error) {
 	panic("spawner exploded")
 }
 
 func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {
-	tool := NewSpawnTool(nil)
+	tool := NewSpawnTool()
 	tool.SetSpawner(&panickingSpawner{})
 
-	results := make(chan *ToolResult, 1)
+	results := make(chan *toolshared.ToolResult, 1)
 	ack := tool.ExecuteAsync(
 		context.Background(),
 		map[string]any{"task": "do work"},
-		func(_ context.Context, result *ToolResult) { results <- result },
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
 	)
 
 	if ack == nil || ack.IsError {
@@ -239,13 +280,13 @@ func TestSpawnTool_ExecuteAsync_PanicRecovered(t *testing.T) {
 }
 
 func TestSpawnTool_ExecuteAsync_NilSpawnerResult(t *testing.T) {
-	tool := NewSpawnTool(nil)
+	tool := NewSpawnTool()
 	tool.SetSpawner(&nilResultSpawner{})
-	results := make(chan *ToolResult, 1)
+	results := make(chan *toolshared.ToolResult, 1)
 	tool.ExecuteAsync(
 		context.Background(),
 		map[string]any{"task": "do work"},
-		func(_ context.Context, result *ToolResult) { results <- result },
+		func(_ context.Context, result *toolshared.ToolResult) { results <- result },
 	)
 
 	select {
