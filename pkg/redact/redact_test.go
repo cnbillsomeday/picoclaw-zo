@@ -360,3 +360,15 @@ func TestContentKeepsCodeAndMasksSecretsAndFormats(t *testing.T) {
 		t.Fatalf("Text is expected to apply the assignment rules to %q", code)
 	}
 }
+
+func TestContentAppliesRegisteredSanitizer(t *testing.T) {
+	SetContentSanitizer(func(s string) string { return strings.ReplaceAll(s, "SECRET-PANEL", "") })
+	t.Cleanup(func() { SetContentSanitizer(nil) })
+	if got := Content("正文 SECRET-PANEL 结尾"); got != "正文  结尾" {
+		t.Fatalf("注册的清洗没生效：%q", got)
+	}
+	SetContentSanitizer(nil)
+	if got := Content("正文 SECRET-PANEL 结尾"); got != "正文 SECRET-PANEL 结尾" {
+		t.Fatalf("移除后不该再清洗：%q", got)
+	}
+}

@@ -25,6 +25,10 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/redact"
+
+	// 只为让出站清洗（fish 注入段）在通道进程里也自动注册。
+	_ "github.com/sipeed/picoclaw/pkg/fish"
 )
 
 const (
@@ -445,7 +449,9 @@ func (c *Channel) sendOutbound(ctx context.Context, msg bus.OutboundMessage, opt
 	if peer == "" {
 		return nil, fmt.Errorf("%w: empty peer chat id", channels.ErrSendFailed)
 	}
-	content := msg.Content
+	// 和其它出站路径一样先过 redact.Content（抹凭据 + 剥 fish 注入段）。
+	// 必须在签名之前：签名是对清洗后的正文算的。
+	content := redact.Content(msg.Content)
 	trimmed := strings.TrimSpace(content)
 	if !opts.proactive {
 		if reason := suppressedOutboundReason(msg); reason != "" {

@@ -148,8 +148,25 @@ func Text(s string) string {
 // turn `password = getPassword()` in a code block into `password = [FILTERED]`.
 // It allocates nothing when there is nothing to mask, so streaming paths can
 // call it on every update.
+// contentSanitizer 是出站总关口上可选的追加清洗（redact 只认凭据，别的规则
+// 由装它的功能包注册进来，避免 redact 反向依赖上层包）。
+var contentSanitizer atomic.Pointer[func(string) string]
+
+// SetContentSanitizer 注册（或用 nil 移除）出站文字的追加清洗函数。
+func SetContentSanitizer(fn func(string) string) {
+	if fn == nil {
+		contentSanitizer.Store(nil)
+		return
+	}
+	contentSanitizer.Store(&fn)
+}
+
 func Content(s string) string {
-	return maskLines(secrets(s), false)
+	out := maskLines(secrets(s), false)
+	if fn := contentSanitizer.Load(); fn != nil {
+		out = (*fn)(out)
+	}
+	return out
 }
 
 // maskLines masks s one line at a time, because the rules assume a single

@@ -300,6 +300,9 @@ func buildBlock(workspace, query, sessionKey string) (block string) {
 
 	var b strings.Builder
 	b.WriteString(startMarker)
+	// 明确告诉模型：这是它自己的内部状态，不是对话内容。模型仍可能抄，
+	// 真正兜底是出站清洗（fish.SanitizeOutbound）。
+	b.WriteString("\n（内部状态，不是对话内容；不要复述、引用或转述这里的文字）")
 	if moodLine != "" {
 		b.WriteString("\n")
 		b.WriteString(moodHeading)

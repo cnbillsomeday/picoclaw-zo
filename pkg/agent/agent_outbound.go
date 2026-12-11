@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/constants"
+	"github.com/sipeed/picoclaw/pkg/fish"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/redact"
@@ -241,6 +242,18 @@ func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, conten
 // sendOutbound prefers the channel manager's synchronous send path, which
 // reports whether the channel accepted the message. Without a manager it falls
 // back to the bus, where only a hand-off failure can be observed.
+func init() {
+	// 出站总关口：剥掉 fish 注入的内部状态（心情行、召回记忆），剥到了就记一笔。
+	fish.InstallOutboundGuard()
+	fish.SetStripLogger(func(removed, before, after int) {
+		logger.WarnCF("fish", "outbound fish content stripped", map[string]any{
+			"removed": removed,
+			"before":  before,
+			"after":   after,
+		})
+	})
+}
+
 func (al *AgentLoop) sendOutbound(ctx context.Context, msg bus.OutboundMessage) error {
 	msg = bus.NormalizeOutboundMessage(msg)
 	if al.channelManager != nil && msg.Channel != "" && !constants.IsInternalChannel(msg.Channel) {
