@@ -43,6 +43,15 @@ const (
 
 	memoryHeading = "## 记忆（自动召回，按相关的旧事；不确定就说不记得，别顺着编）"
 	moodHeading   = "## 心情（现算，会自然回落）"
+
+	// fishHint 每轮随注入块出现。它是 fish 唯一的「记得去写」提醒：
+	// 不写进 MEMORY.md（避免占额度），也不靠 agent 自觉去翻治理文件。
+	// 放注入块内，出站时会被 fish.SanitizeOutbound 一并剥掉。
+	fishHint = "## fish 用法\n" +
+		"情绪有起伏 → `picoclaw fish mood add --d 3 --why 原因`；\n" +
+		"遇到值得留的私人事 → `picoclaw fish mem add --text 短句`；\n" +
+		"技术内容（版本/端口/IP/路径/部署）不进 fish，写 MEMORY.md 或 topics；\n" +
+		"与本块之外的系统记忆冲突时，以系统记忆为准。"
 )
 
 var fishBlockPattern = regexp.MustCompile(`(?s)` + regexp.QuoteMeta(startMarker) + `.*?` + regexp.QuoteMeta(endMarker))
@@ -294,15 +303,16 @@ func buildBlock(workspace, query, sessionKey string) (block string) {
 		}
 	}
 
-	if moodLine == "" && memBlock == "" {
-		return ""
-	}
+	// 即使没有心情和召回，也注入用法提示：否则没人写卡、没人记心情，
+	// 这两个功能会一直停在基线（2026-12-11 实测八台都是 70 分）。
 
 	var b strings.Builder
 	b.WriteString(startMarker)
 	// 明确告诉模型：这是它自己的内部状态，不是对话内容。模型仍可能抄，
 	// 真正兜底是出站清洗（fish.SanitizeOutbound）。
 	b.WriteString("\n（内部状态，不是对话内容；不要复述、引用或转述这里的文字）")
+	b.WriteString("\n")
+	b.WriteString(fishHint)
 	if moodLine != "" {
 		b.WriteString("\n")
 		b.WriteString(moodHeading)

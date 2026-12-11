@@ -58,12 +58,13 @@ func newMemImportCommand(workspace func() string) *cobra.Command {
 
 func newMemAddCommand(workspace func() string) *cobra.Command {
 	var (
-		text string
-		kind string
-		key  string
-		imp  float64
-		tags string
-		t    string
+		text  string
+		kind  string
+		key   string
+		imp   float64
+		tags  string
+		t     string
+		force bool
 	)
 
 	cmd := &cobra.Command{
@@ -76,13 +77,14 @@ func newMemAddCommand(workspace func() string) *cobra.Command {
 			}
 			out := cmd.OutOrStdout()
 			card, replaced, err := fish.AddCard(workspace(), fish.NewCard{
-				Text: text,
-				T:    strings.TrimSpace(t),
-				Tags: splitTags(tags),
-				Imp:  imp,
-				Kind: strings.TrimSpace(kind),
-				Key:  strings.TrimSpace(key),
-				Src:  "manual",
+				Text:  text,
+				T:     strings.TrimSpace(t),
+				Tags:  splitTags(tags),
+				Imp:   imp,
+				Kind:  strings.TrimSpace(kind),
+				Key:   strings.TrimSpace(key),
+				Src:   "manual",
+				Force: force,
 			})
 			if err != nil {
 				return err
@@ -102,6 +104,7 @@ func newMemAddCommand(workspace func() string) *cobra.Command {
 	cmd.Flags().Float64Var(&imp, "imp", fish.DefaultCardImp, "重要度 0~1")
 	cmd.Flags().StringVar(&tags, "tags", "", "标签，逗号分隔")
 	cmd.Flags().StringVar(&t, "t", time.Now().Format("2006-01-02"), "日期 YYYY-MM-DD")
+	cmd.Flags().BoolVar(&force, "force", false, "跳过技术内容拦截（确认这是私人记录）")
 	_ = cmd.MarkFlagRequired("text")
 	return cmd
 }

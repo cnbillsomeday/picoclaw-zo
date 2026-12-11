@@ -344,3 +344,51 @@ func TestServeSpeakTurnStripsToolsAndMarker(t *testing.T) {
 		t.Fatalf("标记不该留给模型：%q", params.Messages[0].Content)
 	}
 }
+
+// TestServeInjectsUsageHintWithoutMoodOrRecall 确认「没有心情、没有召回」时
+// 仍注入用法提示：这是 fish 唯一的「记得去写」入口，缺了它卡片和心情会一直
+// 停摆（2026-12-11 实测八台心情都是基线 70）。
+func TestServeInjectsUsageHintWithoutMoodOrRecall(t *testing.T) {
+	ws := t.TempDir()
+	h := newHarness(t, ws)
+
+	request := `{"jsonrpc":"2.0","id":9,"method":"hook.before_llm","params":` +
+		`{"meta":{"SessionKey":"telegram:1"},` +
+		`"messages":[{"role":"user","content":"嗯"}],"tools":[]}}`
+	reply := h.call(request)
+
+	var action string
+	if err := json.Unmarshal(reply.Result["action"], &action); err != nil {
+		t.Fatalf("响应缺 action：%v", err)
+	}
+	if action != "modify" {
+		t.Fatalf("应注入用法提示并返回 modify，得到 %q", action)
+	}
+
+	var params struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(reply.Result["request"], &params); err != nil {
+		t.Fatalf("request 解析失败：%v", err)
+	}
+	content := params.Messages[0].Content
+	if !strings.Contains(content, "fish 用法") {
+		t.Fatalf("缺少用法提示：%q", content)
+	}
+	if !strings.Contains(content, "mood add") || !strings.Contains(content, "mem add") {
+		t.Fatalf("用法提示应带上两条命令：%q", content)
+	}
+	if !strings.Contains(content, "以系统记忆为准") {
+		t.Fatalf("用法提示应写明冲突优先级：%q", content)
+	}
+	// 提示必须能被出站清洗剥掉，否则会被抄进回复。
+	out, removed := fish.SanitizeOutbound(content)
+	if removed == 0 {
+		t.Fatalf("出站清洗应剥掉注入段：%q", content)
+	}
+	if strings.Contains(out, "fish 用法") || strings.Contains(out, "mood add") {
+		t.Fatalf("出站后不应留下用法提示：%q", out)
+	}
+}

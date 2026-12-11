@@ -55,6 +55,8 @@ type NewCard struct {
 	Half float64
 	Key  string
 	Src  string
+	// Force 跳过技术内容拦截（调用方已确认这是私人记录）。
+	Force bool
 }
 
 var (
@@ -63,6 +65,46 @@ var (
 	// factHints 出现这些词更像「偏好/约定」，而不是会过期的事件。
 	factHints = []string{"永远", "绝不", "约定", "称呼", "要求", "偏爱", "禁止", "一律", "必须"}
 )
+
+// technicalPatterns 判定一张卡片「像技术事实」的特征。fish 只记情感与私人
+// 小事，技术内容（版本、端口、IP、路径、服务名、部署动作）归 MEMORY.md /
+// topics / 日记，写进卡片会在会话中被自动召回，与主记忆形成新旧两版。
+var technicalPatterns = []struct {
+	name string
+	re   *regexp.Regexp
+}{
+	{"版本号", regexp.MustCompile(`(?i)\bzo\.\d+\b|\bv\d+\.\d+(\.\d+)?\b|\b\d+\.\d+\.\d+\b`)},
+	{"IP 地址", regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)},
+	{"端口", regexp.MustCompile(`(端口|:\d{4,5}\b)`)},
+	{"系统路径", regexp.MustCompile(`(/root/|/etc/|/vol1/|/vol3/|/opt/|/usr/|C:\\|\.picoclaw|\.config/)`)},
+	{"服务与技术名词", regexp.MustCompile(`(?i)\b(sys(tem)?d|docker|cloudflared|warp|magpie|picoclaw|tailscale|nginx|crontab|launcher|ffmpeg|whisper|kaggle)\b|api[ _-]?key`)},
+	{"运维动作", regexp.MustCompile(`(部署|回滚|重装|编译|开机自启|systemctl|后台运行|配置文件|日志)`)},
+}
+
+// TechnicalContentReason 返回卡片正文里的技术特征；非技术内容返回空串。
+// 只做初筛，宁可漏判也不要误伤私人记录。
+func TechnicalContentReason(text string) string {
+	for _, p := range technicalPatterns {
+		if p.re.MatchString(text) {
+			return p.name
+		}
+	}
+	return ""
+}
+
+// ErrTechnicalCard 由 AddCard 在正文像技术事实时返回，调用方应提示改写到
+// MEMORY.md / topics / 日记。
+type ErrTechnicalCard struct {
+	Reason string
+}
+
+func (e *ErrTechnicalCard) Error() string {
+	return fmt.Sprintf(
+		"fish 只记情感与私人小事，这条看起来是技术内容（命中：%s）。"+
+			"请写进 MEMORY.md / topics / 日记；确属私人记录可加 --force。",
+		e.Reason,
+	)
+}
 
 // NormalizeText 把正文压成单行：所有空白折叠成一个空格。
 func NormalizeText(text string) string {
@@ -141,6 +183,14 @@ func addCardUnlocked(workspace string, in NewCard) (Card, int, error) {
 	text := NormalizeText(in.Text)
 	if text == "" {
 		return Card{}, 0, fmt.Errorf("卡片正文不能为空")
+	}
+
+	// fish 只记情感与私人小事。技术内容在这里拦下，避免它与主记忆形成
+	// 新旧两版并存（被自动召回时会把过时的版本说出口）。
+	if !in.Force {
+		if reason := TechnicalContentReason(text); reason != "" {
+			return Card{}, 0, &ErrTechnicalCard{Reason: reason}
+		}
 	}
 
 	// Idempotent only when the caller pins an explicit date (T): replaying
