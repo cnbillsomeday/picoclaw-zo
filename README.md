@@ -12,7 +12,7 @@
 _Small on purpose. Small is not lesser. Small is enough._
 
 <p>
-  <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.4+">
+  <img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?style=flat&logo=go&logoColor=white" alt="Go 1.27.5+">
   <img src="https://img.shields.io/badge/Platforms-x86__64%20%7C%20ARM64%20%7C%20MIPS%20%7C%20RISC--V%20%7C%20LoongArch-blue" alt="Supported platforms">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License">
   <img src="https://img.shields.io/github/v/release/afjcjsbx/picoclaw?style=flat&label=release" alt="Latest release">
@@ -134,7 +134,7 @@ Download the binary for your platform from [GitHub Releases](https://github.com/
 
 Prerequisites:
 
-- Go 1.27.4+
+- Go 1.27.5+
 - Node.js 22+ and pnpm 10.33.0+ for Web UI and launcher builds
 
 ```bash
@@ -508,6 +508,8 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw gateway`        | Start the gateway                    |
 | `picoclaw status`         | Show status                          |
 | `picoclaw usage`          | Show session token usage and cost    |
+| `picoclaw backup`         | Snapshot config, sessions, and skills |
+| `picoclaw restore <file>` | Restore a PicoClaw snapshot           |
 | `picoclaw version`        | Show version info                    |
 | `picoclaw model`          | View or switch the default model     |
 | `picoclaw mcp list`       | List configured MCP servers          |

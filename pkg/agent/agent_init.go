@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -75,6 +76,11 @@ func NewAgentLoop(
 		stateManager = state.NewManager(defaultAgent.Workspace)
 	}
 
+	tokenBudgetPath := ""
+	if defaultAgent != nil && strings.TrimSpace(defaultAgent.Workspace) != "" {
+		tokenBudgetPath = filepath.Join(defaultAgent.Workspace, "state", "token_budget.json")
+	}
+
 	bridge, err := newEvolutionBridge(registry, cfg, provider)
 	if err != nil {
 		logger.WarnCF("agent", "Failed to initialize evolution bridge", map[string]any{
@@ -101,6 +107,8 @@ func NewAgentLoop(
 		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
 		workerSem:         make(chan struct{}, workerPoolSize),
 		usageAnchors:      newUsageAnchorStore(),
+		tokenBudget:       newDailyTokenBudget(tokenBudgetPath),
+		recentSubTurns:    newSubagentRecentStore(),
 		ownsRuntimeEvents: true,
 	}
 	for _, opt := range opts {
@@ -159,6 +167,10 @@ func registerSharedTools(
 		if ttsProvider == nil {
 			logger.WarnCF("voice-tts", "send_tts enabled but no TTS provider configured", nil)
 		}
+	}
+	if ttsProvider == nil && cfg.Voice.EffectiveMode() != "off" {
+		logger.WarnCF("voice-tts", "voice.mode is set but no TTS provider is configured; voice replies stay disabled",
+			map[string]any{"mode": cfg.Voice.EffectiveMode()})
 	}
 	al.mu.Lock()
 	al.ttsProvider = ttsProvider
@@ -360,9 +372,8 @@ func registerSharedTools(
 			}
 		}
 
-		// spawn, subagent and spawn_status share the SubTurn engine. The
-		// status tool reads the live turn registry directly, so there is no
-		// second task ledger to keep in sync.
+		// spawn and spawn_status share the SubTurn engine. The status tool reads
+		// the live turn registry directly, so there is no second task ledger.
 		spawnEnabled := cfg.Tools.IsToolEnabled("spawn")
 		spawnStatusEnabled := cfg.Tools.IsToolEnabled("spawn_status")
 		if (spawnEnabled || spawnStatusEnabled) && cfg.Tools.IsToolEnabled("subagent") {
@@ -375,34 +386,16 @@ func registerSharedTools(
 				})
 
 				agent.Tools.Register(spawnTool)
-
-				// Also register the synchronous subagent tool
-				subagentTool := tools.NewSubagentTool()
-				subagentTool.SetSpawner(NewSubTurnSpawner(al))
-				agent.Tools.Register(subagentTool)
 			}
 			if spawnStatusEnabled {
 				statusTool := tools.NewSpawnStatusTool()
 				statusTool.SetStatusProvider(newSubagentStatusProvider(al))
+				statusTool.SetController(newSubagentController(al))
+				statusTool.SetSpawner(NewSubTurnSpawner(al))
 				agent.Tools.Register(statusTool)
 			}
 		} else if (spawnEnabled || spawnStatusEnabled) && !cfg.Tools.IsToolEnabled("subagent") {
 			logger.WarnCF("agent", "spawn/spawn_status tools require subagent to be enabled", nil)
-		}
-
-		// Register delegate tool for multi-agent setups.
-		// Auto-enabled when multiple agents exist. Delegation uses the SubTurn
-		// mechanism directly (not SubagentManager) and is independent of the
-		// subagent tool.
-		if len(registry.ListAgentIDs()) > 1 {
-			delegateTool := tools.NewDelegateTool()
-			delegateTool.SetSpawner(NewSubTurnSpawner(al))
-			currentAgentID := agentID
-			delegateTool.SetSelfAgentID(currentAgentID)
-			delegateTool.SetAllowlistChecker(func(targetAgentID string) bool {
-				return registry.CanSpawnSubagent(currentAgentID, targetAgentID)
-			})
-			agent.Tools.Register(delegateTool)
 		}
 
 		// A2A tools exist only when remote agents are configured (a2a_agents).

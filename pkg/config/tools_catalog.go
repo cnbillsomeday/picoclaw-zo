@@ -111,21 +111,23 @@ var toolCatalog = []ToolSpec{
 	{
 		Name:        "spawn",
 		Category:    "agents",
-		Description: "Launch a background subagent for long-running or delegated work.",
+		Description: "Launch one or more background subagents for long-running or delegated work.",
 	},
-	{Name: "subagent", Category: "agents", Description: "Run a subagent task synchronously and return its result."},
+	{
+		Name:        "subagent",
+		Category:    "agents",
+		Description: "Subagent runtime switch required by spawn; there is no separate subagent tool.",
+	},
 	{Name: "todo", Category: "agents", Description: "Track a session-local plan for multi-step work."},
-	{Name: "spawn_status", Category: "agents", Description: "List the subagents still running in this conversation."},
+	{
+		Name:        "spawn_status",
+		Category:    "agents",
+		Description: "List, stop or steer the subagents running in this conversation.",
+	},
 	{
 		Name:        "self",
 		Category:    "introspection",
 		Description: "Read the effective configuration and let the model switch this session's model.",
-	},
-	{
-		Name:        "delegate",
-		Category:    "agents",
-		Description: "Hand a task to another configured agent and wait for its result. Registered automatically when more than one agent exists.",
-		ReadOnly:    true,
 	},
 	{
 		Name:        "memory",
@@ -151,16 +153,10 @@ var toolCatalog = []ToolSpec{
 	{Name: "spi", Category: "hardware", Description: "Interact with SPI hardware devices exposed on the host."},
 	{Name: "serial", Category: "hardware", Description: "Interact with serial ports exposed on the host."},
 	{
-		Name:        "tool_search_tool_regex",
-		ConfigKey:   "mcp.discovery.use_regex",
+		Name:        "tool_search",
+		ConfigKey:   "mcp.discovery.enabled",
 		Category:    "discovery",
-		Description: "Discover hidden MCP tools by regex search when tool discovery is enabled.",
-	},
-	{
-		Name:        "tool_search_tool_bm25",
-		ConfigKey:   "mcp.discovery.use_bm25",
-		Category:    "discovery",
-		Description: "Discover hidden MCP tools by semantic ranking when tool discovery is enabled.",
+		Description: "Discover hidden MCP tools by natural-language search when tool discovery is enabled.",
 	},
 }
 
@@ -177,18 +173,10 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 // SetToolEnabled toggles a tool and enables the tools it depends on.
 func (t *ToolsConfig) SetToolEnabled(name string, enabled bool) error {
 	switch name {
-	case "tool_search_tool_regex":
-		t.MCP.Discovery.UseRegex = enabled
+	case "tool_search":
+		t.MCP.Discovery.Enabled = enabled
 		if enabled {
 			t.MCP.Enabled = true
-			t.MCP.Discovery.Enabled = true
-		}
-		return nil
-	case "tool_search_tool_bm25":
-		t.MCP.Discovery.UseBM25 = enabled
-		if enabled {
-			t.MCP.Enabled = true
-			t.MCP.Discovery.Enabled = true
 		}
 		return nil
 	}
@@ -228,7 +216,7 @@ func (c *Config) SetToolEnabled(name string, enabled bool) error {
 	case "memory":
 		c.Agents.Defaults.Memory.Enabled = enabled
 		return nil
-	case "delegate", "short_grep", "short_expand":
+	case "short_grep", "short_expand":
 		return fmt.Errorf("tool %q cannot be updated", name)
 	default:
 		return c.Tools.SetToolEnabled(name, enabled)
@@ -294,6 +282,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.Subagent.Enabled
 	case "todo":
 		return &t.Todo.Enabled
+	case "tool_search":
+		return &t.MCP.Discovery.Enabled
 	case "web", "web_search":
 		return &t.Web.Enabled
 	case "web_fetch":
