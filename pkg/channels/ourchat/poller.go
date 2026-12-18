@@ -91,7 +91,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		}
 		attributedUnread += conv.UnreadCount
 
-		detail, err := c.client.ConversationLimit(ctx, conv.ID, true, 100)
+		detail, err := c.client.ConversationUnread(ctx, conv.ID, true)
 		if err != nil {
 			var apiErr *client.APIError
 			if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
@@ -117,7 +117,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 
 		msg, ok := c.pickDeliverable(conv.ID, detail.Messages, now)
 		if !ok {
-			if c.clearUnreadIfSettled(ctx, conv.ID) {
+			if c.clearUnreadIfSettledMessages(ctx, conv.ID, detail.Messages) {
 				cleared = true
 			}
 			continue
@@ -135,7 +135,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			c.notifyOwnerForInbound(conv.ID, "", msg.ID, previewText(msg.BodyText(), 200), parseMessageTime(msg.CreatedAt), "", inboundResult{
 				Status: "dead", Error: "cannot resolve peer",
 			}, "dead")
-			if c.clearUnreadIfSettled(ctx, conv.ID) {
+			if c.clearUnreadIfSettledMessages(ctx, conv.ID, detail.Messages) {
 				cleared = true
 			}
 			continue
@@ -151,7 +151,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			c.notifyOwnerForInbound(conv.ID, peer, msg.ID, previewText(msg.BodyText(), 200), parseMessageTime(msg.CreatedAt), "", inboundResult{
 				Status: "dead", Error: "sender not in allow_from",
 			}, "dead")
-			if c.clearUnreadIfSettled(ctx, conv.ID) {
+			if c.clearUnreadIfSettledMessages(ctx, conv.ID, detail.Messages) {
 				cleared = true
 			}
 			continue
@@ -168,7 +168,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			c.notifyOwnerForInbound(conv.ID, peer, msg.ID, previewText(msg.BodyText(), 200), parseMessageTime(msg.CreatedAt), "", inboundResult{
 				Status: "dead", Error: "signature state: " + msg.SigState,
 			}, "dead")
-			if c.clearUnreadIfSettled(ctx, conv.ID) {
+			if c.clearUnreadIfSettledMessages(ctx, conv.ID, detail.Messages) {
 				cleared = true
 			}
 			continue
@@ -415,10 +415,7 @@ func (c *Channel) handleInboundResult(convID, peer, msgID string, attempt int, r
 // message that arrives between the peek and the clear would be marked read
 // without ever being delivered, and the next poll would never see it again.
 func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool {
-	// limit=500: this helper needs to see every unread inbound so it can mark
-	// exactly the settled ones read. 500 comfortably exceeds any realistic
-	// single-poll unread backlog.
-	detail, err := c.client.ConversationLimit(ctx, convID, true, 500)
+	detail, err := c.client.ConversationUnread(ctx, convID, true)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			logger.WarnCF("ourchat", "cannot inspect unread state", map[string]any{
@@ -429,8 +426,14 @@ func (c *Channel) clearUnreadIfSettled(ctx context.Context, convID string) bool 
 		}
 		return false
 	}
-	settled := make([]string, 0, len(detail.Messages))
-	for _, msg := range detail.Messages {
+	return c.clearUnreadIfSettledMessages(ctx, convID, detail.Messages)
+}
+
+// clearUnreadIfSettledMessages marks exactly the settled unread inbound
+// messages as read, using the unread-only detail already fetched by the poll.
+func (c *Channel) clearUnreadIfSettledMessages(ctx context.Context, convID string, messages []wire.Message) bool {
+	settled := make([]string, 0, len(messages))
+	for _, msg := range messages {
 		if !c.isInboundForSelf(msg) || msg.Read {
 			continue
 		}
