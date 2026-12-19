@@ -100,6 +100,12 @@ func sleepOrWake(ctx context.Context, wake <-chan struct{}, d time.Duration) err
 
 func (c *Channel) pollOnce(ctx context.Context) (bool, error) {
 	now := c.currentTime()
+	if dropped := c.state.DropStaleInbound(now, staleInboundMaxAge); dropped > 0 {
+		logger.WarnCF("ourchat", "dropped stale inbound entries", map[string]any{
+			"agent":   c.agentSlug,
+			"dropped": dropped,
+		})
+	}
 	etag := c.state.ETag()
 	pending := c.state.HasPendingInbound()
 	// While a turn result is pending (or in dry_run) a 304 would hide the

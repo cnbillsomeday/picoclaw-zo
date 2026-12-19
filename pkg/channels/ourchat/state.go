@@ -25,6 +25,11 @@ const (
 	// lifetime of the install.
 	maxInboundPerConv = 200
 	deadInboundTTL    = 7 * 24 * time.Hour
+	// The platform retains messages for at most 24h (plus GC lag). A pending or
+	// failed entry whose last attempt is older than this can never be retried
+	// or matched again; leaving it in place makes PendingInboundForConv block
+	// every later message in that conversation forever.
+	staleInboundMaxAge = 48 * time.Hour
 	// Backups of corrupt/foreign state files carry message previews and are
 	// only useful for a short post-mortem.
 	maxStateBackups = 2
@@ -483,6 +488,41 @@ func (s *channelState) ExpirePendingInbound(convID string, now time.Time, timeou
 		}
 	}
 	return expired
+}
+
+// DropStaleInbound removes pending/failed entries that have not been
+// attempted for longer than maxAge, marking their message IDs seen so a stale
+// entry can neither block the conversation nor trigger a replay. Returns how
+// many entries were dropped.
+func (s *channelState) DropStaleInbound(now time.Time, maxAge time.Duration) int {
+	if maxAge <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := 0
+	for convID, convs := range s.data.Inbound {
+		for msgID, entry := range convs {
+			if entry == nil || (entry.Status != "pending" && entry.Status != "failed") {
+				continue
+			}
+			last := entry.LastAttempt
+			if last <= 0 {
+				last = entry.MessageAt
+			}
+			if last <= 0 || now.Sub(time.Unix(last, 0)) <= maxAge {
+				continue
+			}
+			s.addSeenLocked(convID, msgID)
+			delete(convs, msgID)
+			dropped++
+			s.dirty = true
+		}
+		if len(convs) == 0 {
+			delete(s.data.Inbound, convID)
+		}
+	}
+	return dropped
 }
 
 // gcInbound drops dead-lettered entries past their TTL and caps how many
