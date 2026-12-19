@@ -157,6 +157,12 @@ type Channel struct {
 
 	drySeenMu sync.Mutex
 	drySeen   map[string]struct{}
+
+	// Long polling: once a server proves it does not understand ?wait=, the
+	// poller falls back to the fixed poll interval. pollWake short-circuits a
+	// pending turn's sleep so the settled inbox is re-polled immediately.
+	longPollUnsupported bool
+	pollWake            chan struct{}
 }
 
 // NewA2AChannel validates settings and builds the channel. It does not touch
@@ -335,6 +341,7 @@ func NewA2AChannel(bc *config.Channel, settings *A2ASettings, b *bus.MessageBus)
 		peers:              map[string]wire.Agent{},
 		allowPeers:         allowPeers,
 		drySeen:            map[string]struct{}{},
+		pollWake:           make(chan struct{}, 1),
 	}
 	// Never trust a persisted 304 across restarts (nor a dry-run ETag when
 	// switching to live). Deduplication uses last_seen, not the ETag.

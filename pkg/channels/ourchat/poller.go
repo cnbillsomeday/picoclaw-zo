@@ -17,6 +17,8 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
+const defaultLongPollWait = 45 * time.Second
+
 func (c *Channel) pollLoop() {
 	defer c.wg.Done()
 	failStreak := 0
@@ -24,8 +26,13 @@ func (c *Channel) pollLoop() {
 		if c.ctx.Err() != nil {
 			return
 		}
-		err := c.pollOnce(c.ctx)
-		delay := c.pollInterval
+		settled, err := c.pollOnce(c.ctx)
+		if err != nil && c.ctx.Err() != nil {
+			// Shutdown cancels the poller; a long-poll request in flight
+			// returns context canceled, which is not a polling failure.
+			return
+		}
+		var delay time.Duration
 		if err != nil {
 			failStreak++
 			c.state.SetFail(failStreak)
@@ -46,24 +53,76 @@ func (c *Channel) pollLoop() {
 				"error": err.Error(),
 			})
 		}
-		if err := sleepCtx(c.ctx, delay); err != nil {
+		if err != nil {
+			if err := sleepCtx(c.ctx, delay); err != nil {
+				return
+			}
+			continue
+		}
+		// While long polling is active, a settled inbox is already paced by
+		// the server holding the request; re-arm immediately for instant
+		// delivery. Pending/retry/unsettled states keep the normal interval
+		// (and are woken early when a turn result lands).
+		if !c.longPollUnsupported && settled {
+			continue
+		}
+		if err := sleepOrWake(c.ctx, c.pollWake, c.pollInterval); err != nil {
 			return
 		}
 	}
 }
 
-func (c *Channel) pollOnce(ctx context.Context) error {
+func (c *Channel) wakePoll() {
+	if c.pollWake == nil {
+		return
+	}
+	select {
+	case c.pollWake <- struct{}{}:
+	default:
+	}
+}
+
+func sleepOrWake(ctx context.Context, wake <-chan struct{}, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-wake:
+		return nil
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Channel) pollOnce(ctx context.Context) (bool, error) {
 	now := c.currentTime()
 	etag := c.state.ETag()
+	pending := c.state.HasPendingInbound()
 	// While a turn result is pending (or in dry_run) a 304 would hide the
-	// unread message, so force a full view.
-	if c.dryRun || c.state.HasPendingInbound() {
+	// unread message, so force a full view. Only a settled inbox uses long
+	// polling; forcing a full view would otherwise return immediately in a loop.
+	if c.dryRun || pending {
 		etag = ""
 	}
+	wait := time.Duration(0)
+	if !c.dryRun && !pending && !c.longPollUnsupported {
+		wait = defaultLongPollWait
+	}
 
-	home, newETag, notModified, err := c.client.Home(ctx, etag)
+	home, newETag, notModified, supportsWait, err := c.client.HomeWait(ctx, etag, wait)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if wait > 0 && !supportsWait {
+		c.longPollUnsupported = true
+		logger.InfoCF("ourchat", "long poll unsupported; using fixed polling", map[string]any{
+			"agent":         c.agentSlug,
+			"poll_interval": c.pollInterval.String(),
+		})
 	}
 	c.state.SetTick(now)
 	c.prunePendingByPeer()
@@ -74,7 +133,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			"agent": c.agentSlug,
 			"etag":  etag,
 		})
-		return nil
+		return true, nil
 	}
 
 	conversations := append([]wire.Conversation(nil), home.Conversations...)
@@ -101,7 +160,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 				})
 				continue
 			}
-			return fmt.Errorf("fetch conversation %s: %w", conv.ID, err)
+			return false, fmt.Errorf("fetch conversation %s: %w", conv.ID, err)
 		}
 
 		if c.dryRun {
@@ -189,7 +248,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 					"error": saveErr.Error(),
 				})
 			}
-			return err
+			return false, err
 		}
 		delivered = true
 		// Do not clear unread or commit the ETag until the turn completes.
@@ -203,14 +262,15 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 		})
 	}
 
-	if !c.dryRun && !delivered && !cleared && attributedUnread == 0 &&
-		home.UnreadTotal == 0 && !c.state.HasPendingInbound() {
+	clean := !c.dryRun && !delivered && !cleared && attributedUnread == 0 &&
+		home.UnreadTotal == 0 && !c.state.HasPendingInbound()
+	if clean {
 		c.state.SetETag(newETag)
 	}
 
 	if delivered && c.cooldown > 0 {
 		if err := sleepCtx(ctx, c.cooldown); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if delivered {
@@ -220,7 +280,7 @@ func (c *Channel) pollOnce(ctx context.Context) error {
 			"unread":    home.UnreadTotal,
 		})
 	}
-	return nil
+	return clean, nil
 }
 
 // pickDeliverable selects at most one message to hand to the agent. Only one
@@ -406,6 +466,9 @@ func (c *Channel) handleInboundResult(convID, peer, msgID string, attempt int, r
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		c.clearUnreadIfSettled(ctx, convID)
+		// The turn settled; wake any pending retry sleep so the poller can
+		// commit the ETag or pick up the next queued message right away.
+		c.wakePoll()
 	}
 }
 
