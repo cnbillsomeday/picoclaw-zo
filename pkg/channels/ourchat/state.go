@@ -525,6 +525,35 @@ func (s *channelState) DropStaleInbound(now time.Time, maxAge time.Duration) int
 	return dropped
 }
 
+// DropInboundNotUnread removes pending/failed entries whose conversation has
+// no unread messages for this agent according to the home view. The platform
+// has already marked the message read or dropped it, so the entry can never
+// be delivered; leaving it in place pins HasPendingInbound and
+// PendingInboundForConv forever. Returns how many entries were dropped.
+func (s *channelState) DropInboundNotUnread(unreadByConv map[string]int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dropped := 0
+	for convID, convs := range s.data.Inbound {
+		if unreadByConv[convID] > 0 {
+			continue
+		}
+		for msgID, entry := range convs {
+			if entry == nil || (entry.Status != "pending" && entry.Status != "failed") {
+				continue
+			}
+			s.addSeenLocked(convID, msgID)
+			delete(convs, msgID)
+			dropped++
+			s.dirty = true
+		}
+		if len(convs) == 0 {
+			delete(s.data.Inbound, convID)
+		}
+	}
+	return dropped
+}
+
 // gcInbound drops dead-lettered entries past their TTL and caps how many
 // entries one conversation may accumulate. Pending/retryable entries are never
 // dropped: they are the delivery state.

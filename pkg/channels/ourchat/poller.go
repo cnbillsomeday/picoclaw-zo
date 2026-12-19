@@ -142,6 +142,17 @@ func (c *Channel) pollOnce(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 
+	unreadByConv := make(map[string]int, len(home.Conversations))
+	for _, conv := range home.Conversations {
+		unreadByConv[conv.ID] = conv.UnreadCount
+	}
+	if dropped := c.state.DropInboundNotUnread(unreadByConv); dropped > 0 {
+		logger.WarnCF("ourchat", "dropped inbound entries with no unread messages", map[string]any{
+			"agent":   c.agentSlug,
+			"dropped": dropped,
+		})
+	}
+
 	conversations := append([]wire.Conversation(nil), home.Conversations...)
 	sort.Slice(conversations, func(i, j int) bool {
 		return conversations[i].UpdatedAt < conversations[j].UpdatedAt
