@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/fish"
+	"github.com/afjcjsbx/picoclaw/pkg/fish"
 )
 
 func newSpeakCommand(workspace func() string) *cobra.Command {

@@ -13,8 +13,8 @@ import (
 
 	"github.com/cnbillsomeday/agent-a2a-platform/client"
 	"github.com/cnbillsomeday/agent-a2a-platform/wire"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
 )
 
 const defaultLongPollWait = 45 * time.Second

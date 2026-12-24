@@ -3,8 +3,8 @@ package asr
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestMimoVoiceDetection(t *testing.T) {

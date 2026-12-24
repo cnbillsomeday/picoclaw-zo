@@ -14,26 +14,26 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent"
-	"github.com/sipeed/picoclaw/pkg/audio/asr"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	_ "github.com/sipeed/picoclaw/pkg/channels/builtin"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/cron"
-	"github.com/sipeed/picoclaw/pkg/devices"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/gatewayipc"
-	"github.com/sipeed/picoclaw/pkg/health"
-	"github.com/sipeed/picoclaw/pkg/heartbeat"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/netbind"
-	"github.com/sipeed/picoclaw/pkg/pid"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/agent"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/asr"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	_ "github.com/afjcjsbx/picoclaw/pkg/channels/builtin"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/cron"
+	"github.com/afjcjsbx/picoclaw/pkg/devices"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/gatewayipc"
+	"github.com/afjcjsbx/picoclaw/pkg/health"
+	"github.com/afjcjsbx/picoclaw/pkg/heartbeat"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/netbind"
+	"github.com/afjcjsbx/picoclaw/pkg/pid"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/state"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
@@ -580,14 +580,7 @@ func setupAndStartServices(
 	if cfg.Heartbeat.Enabled {
 		fmt.Println("✓ Heartbeat service started")
 	}
-	runningServices.MediaStore = media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	})
-	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
-		fms.Start()
-	}
+	ensureMediaStore(runningServices, cfg)
 
 	runningServices.ChannelManager, err = channels.NewManager(
 		cfg,
@@ -705,11 +698,36 @@ func stopAndCleanupServices(runningServices *services, shutdownTimeout time.Dura
 	if cs := runningServices.getCronService(); cs != nil {
 		cs.Stop()
 	}
-	if runningServices.MediaStore != nil {
+	// Reloads keep the media store alive and reconfigure it in place so refs
+	// held by in-flight work remain resolvable. Only full shutdown stops it.
+	if !isReload && runningServices.MediaStore != nil {
 		if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
 			fms.Stop()
 		}
 	}
+}
+
+func mediaCleanerConfig(cfg *config.Config) media.MediaCleanerConfig {
+	return media.MediaCleanerConfig{
+		Enabled:  cfg.Tools.MediaCleanup.Enabled,
+		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
+		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
+	}
+}
+
+// ensureMediaStore creates the media store on first use and reconfigures the
+// existing one on subsequent calls (i.e. reloads), preserving all live refs.
+func ensureMediaStore(runningServices *services, cfg *config.Config) media.MediaStore {
+	cleanerCfg := mediaCleanerConfig(cfg)
+	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok && fms != nil {
+		fms.Reconfigure(cleanerCfg)
+		return fms
+	}
+
+	fms := media.NewFileMediaStoreWithCleanup(cleanerCfg)
+	fms.Start()
+	runningServices.MediaStore = fms
+	return fms
 }
 
 func shutdownGateway(
@@ -869,18 +887,11 @@ func restartServices(
 	if cfg.Heartbeat.Enabled {
 		fmt.Println("  ✓ Heartbeat service restarted")
 	}
-	runningServices.MediaStore = media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
-		Enabled:  cfg.Tools.MediaCleanup.Enabled,
-		MaxAge:   time.Duration(cfg.Tools.MediaCleanup.MaxAge) * time.Minute,
-		Interval: cfg.Power.ScalePollInterval(time.Duration(cfg.Tools.MediaCleanup.Interval) * time.Minute),
-	})
-	if fms, ok := runningServices.MediaStore.(*media.FileMediaStore); ok {
-		fms.Start()
-	}
+	store := ensureMediaStore(runningServices, cfg)
 	if runningServices.ChannelManager != nil {
-		runningServices.ChannelManager.SetMediaStore(runningServices.MediaStore)
+		runningServices.ChannelManager.SetMediaStore(store)
 	}
-	al.SetMediaStore(runningServices.MediaStore)
+	al.SetMediaStore(store)
 
 	al.SetChannelManager(runningServices.ChannelManager)
 

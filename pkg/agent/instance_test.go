@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/mcp"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // populateCandidateProvidersFromNames is the local test-only copy of the
@@ -1508,6 +1509,9 @@ mcpServers: []
 }
 
 func TestNewAgentInstance_IncludesToolDiscoveryPromptWhenDiscoverableMCPServerSelected(t *testing.T) {
+	if !mcp.Supported {
+		t.Skip("MCP tool discovery is not part of builds with the no_mcp tag")
+	}
 	workspace := setupWorkspace(t, map[string]string{
 		"AGENT.md": `---
 mcpServers: [github]
@@ -1670,6 +1674,51 @@ func TestInitSessionStore_ReturnsErrorWhenPathIsFile(t *testing.T) {
 	}
 	if store != nil {
 		t.Fatalf("initSessionStore() store = %v, want nil on failure", store)
+	}
+}
+
+func TestNewAgentInstance_DeleteFileToolRegisteredAndProtectsMemory(t *testing.T) {
+	ws := t.TempDir()
+	memFile := filepath.Join(ws, "memory", "MEMORY.md")
+	if err := os.MkdirAll(filepath.Dir(memFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memFile, []byte("fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempFile := filepath.Join(ws, "temp.txt")
+	if err := os.WriteFile(tempFile, []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+		Workspace: ws,
+		ModelName: "test-model",
+		Memory:    config.MemoryConfig{Enabled: true},
+	}}}
+	cfg.Tools.DeleteFile.Enabled = true
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+
+	tool, ok := agent.Tools.Get("delete_file")
+	if !ok {
+		t.Fatal("delete_file not registered")
+	}
+	res := tool.Execute(context.Background(), map[string]any{"path": memFile})
+	if !res.IsError || !strings.Contains(res.ForLLM, "memory tool") {
+		t.Fatalf("delete_file on MEMORY.md refused = %v (%s)", res.IsError, res.ForLLM)
+	}
+	res = tool.Execute(context.Background(), map[string]any{"path": tempFile})
+	if res.IsError {
+		t.Fatalf("delete_file on temp file failed: %s", res.ForLLM)
+	}
+	if _, err := os.Lstat(tempFile); !os.IsNotExist(err) {
+		t.Fatalf("temp file still exists: %v", err)
+	}
+
+	cfg.Tools.DeleteFile.Enabled = false
+	disabled := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &mockProvider{})
+	if _, ok := disabled.Tools.Get("delete_file"); ok {
+		t.Fatal("delete_file registered while disabled")
 	}
 }
 

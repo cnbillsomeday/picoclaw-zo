@@ -63,8 +63,8 @@ func Test_markdownToTelegramMarkdownV2(t *testing.T) {
 		},
 		{
 			name:     "blockquote with link gets escaped",
-			input:    "> **Please refer to the source code.** ([github.com](https://github.com/sipeed/picoclaw))",
-			expected: "> *Please refer to the source code\\.* \\([github\\.com](https://github.com/sipeed/picoclaw)\\)",
+			input:    "> **Please refer to the source code.** ([github.com](https://github.com/afjcjsbx/picoclaw))",
+			expected: "> *Please refer to the source code\\.* \\([github\\.com](https://github.com/afjcjsbx/picoclaw)\\)",
 		},
 		{
 			name:     "fenced code block keeps backslashes",

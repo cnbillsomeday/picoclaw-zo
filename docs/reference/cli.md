@@ -103,20 +103,34 @@ Input tokens are split into fresh prompt tokens, cache reads, and cache writes, 
 
 ## Agent
 
-Interact with the agent directly. Without `-m`, it starts an interactive terminal session.
+Interact with the agent directly. Without `-m` or `-i`, it starts an interactive terminal session.
 
 | Flag | Description |
 | --- | --- |
 | `-m, --message` | Send a single message (non-interactive mode) |
+| `-i, --input` | Read the message from a file; use `-` for stdin (mutually exclusive with `-m`) |
 | `--model` | Model to use for this run |
 | `-s, --session` | Session key (default `cli:default`) |
 | `-d, --debug` | Enable debug logging |
+| `--no-session` | Keep the session in memory only; nothing is read from or written to `<workspace>/sessions` |
+| `--max-turns` | Maximum tool/LLM iterations for this run (defaults to `agents.defaults.max_tool_iterations`) |
+| `--output-format` | `text` (default), `json`, or `stream-json` (headless modes require `-m` or `-i`) |
 
 ```bash
 picoclaw agent
 picoclaw agent -m "Summarize today's cron output" --model claude-sonnet-4.6
 picoclaw agent -s my-project -m "What changed in the workspace?"
+picoclaw agent --no-session -i instructions.md --output-format json
+cat prompt.txt | picoclaw agent --no-session -i - --max-turns 8 --output-format stream-json
 ```
+
+`json` writes one compact JSON line to stdout after the turn:
+
+```json
+{"type":"result","status":"completed","result":"...","session_id":"cli:default","model":"...","duration_ms":1234}
+```
+
+On failure it still writes the result line with `"status":"error"` and an `error` field, then exits non-zero. `stream-json` writes NDJSON: one `{"type":"event", ...}` line per runtime event (the same envelope documented in [Runtime Events](../architecture/runtime-events.md), plus `type`), followed by one `type: "result"` line. In both machine-readable modes log lines go to stderr and the startup banner is suppressed, so stdout stays parseable.
 
 ## Gateway
 
@@ -300,18 +314,16 @@ Creates a portable snapshot of the migratable PicoClaw state: home, workspace, s
 | `--home` | PicoClaw home to archive (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
 | `--config` | Config file path (default: `<home>/config.json` or `PICOCLAW_CONFIG`) |
 | `--ssh-key` | Credential SSH key path (default: `PICOCLAW_SSH_KEY_PATH` or `~/.ssh/picoclaw_ed25519.key`) |
-| `--encrypt` | Encrypt with a passphrase (AES-256-GCM + scrypt) |
-| `--passphrase-file` | Read the passphrase from a file instead of the terminal |
 | `--allow-running` | Best-effort backup while the gateway runs (not recommended) |
 | `-f, --force` | Overwrite an existing output archive |
 | `--dry-run` | Show what would be archived without writing |
 
-The passphrase can also come from `PICOCLAW_BACKUP_PASSPHRASE`. It is never accepted as a command-line flag and never stored in the archive.
+The archive is not encrypted. Encrypt it with `gpg` or `age` before it leaves the machine:
 
 ```bash
 picoclaw backup
-picoclaw backup --encrypt -o /media/usb/picoclaw.tar.gz
-PICOCLAW_BACKUP_PASSPHRASE='a-long-enough-passphrase' picoclaw backup --encrypt
+picoclaw backup -o /media/usb/picoclaw.tar.gz
+gpg --symmetric --cipher-algo AES256 /media/usb/picoclaw.tar.gz
 picoclaw backup --dry-run
 ```
 
@@ -324,7 +336,6 @@ Restores a snapshot created by `picoclaw backup`. The archive is verified agains
 | `--home` | Target PicoClaw home (default: `PICOCLAW_HOME` or `~/.picoclaw`) |
 | `--config` | Target config file path |
 | `--ssh-key` | Target credential SSH key path |
-| `--passphrase-file` | Read the archive passphrase from a file |
 | `-f, --force` | Restore over an existing installation; creates a pre-restore safety archive |
 | `--allow-running` | Best-effort restore while the gateway runs (not recommended) |
 | `--no-ssh-key` | Keep the target SSH key instead of restoring the archived one |
@@ -333,7 +344,6 @@ Restores a snapshot created by `picoclaw backup`. The archive is verified agains
 
 ```bash
 picoclaw restore picoclaw-backup.tar.gz
-picoclaw restore backup.tar.gz.enc
 picoclaw restore backup.tar.gz --force
 picoclaw restore backup.tar.gz --dry-run
 ```

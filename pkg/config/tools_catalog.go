@@ -2,6 +2,8 @@ package config
 
 import "fmt"
 
+const mcpDiscoveryConfigKey = "mcp.discovery.enabled"
+
 // ToolSpec describes a built-in tool surface exposed by the runtime and the
 // Web UI. Keep this catalog as the single source of truth for tool names,
 // config switches, categories and descriptions; runtime registration and the
@@ -12,8 +14,12 @@ type ToolSpec struct {
 	Category    string
 	// ConfigKey is the key used by ToolsConfig. Empty means Name.
 	ConfigKey string
-	// ReadOnly marks tools that follow runtime state instead of a config
-	// switch, so the UI must not offer a toggle for them.
+	// Discovery marks the stable tool-discovery bridge tools. They share the
+	// MCP discovery switch and are registered or removed together.
+	Discovery bool
+	// ReadOnly marks tools that have no independent config switch, either
+	// because they follow runtime state or because another switch owns them.
+	// The UI must not offer a toggle for them.
 	ReadOnly bool
 }
 
@@ -30,6 +36,18 @@ func (s ToolSpec) Key() string {
 // The returned slice is shared and must be treated as read-only.
 func ToolCatalog() []ToolSpec {
 	return toolCatalog
+}
+
+// findToolSpec resolves a tool name or config key through the catalog. It keeps
+// the tool -> switch mapping in one place so a new bridge tool does not need a
+// new case in every switch.
+func findToolSpec(name string) (ToolSpec, bool) {
+	for _, spec := range toolCatalog {
+		if spec.Name == name || spec.Key() == name {
+			return spec, true
+		}
+	}
+	return ToolSpec{}, false
 }
 
 // toolCatalog mirrors the built-in tool families documented in
@@ -58,6 +76,11 @@ var toolCatalog = []ToolSpec{
 		Description: "Apply targeted edits to existing files without rewriting everything.",
 	},
 	{Name: "append_file", Category: "filesystem", Description: "Append content to the end of an existing file."},
+	{
+		Name:        "delete_file",
+		Category:    "filesystem",
+		Description: "Move a single regular file within the writable workspace scope to the workspace trash.",
+	},
 	{Name: "exec", Category: "filesystem", Description: "Run shell commands inside the configured workspace sandbox."},
 	{
 		Name:        "cron",
@@ -149,14 +172,38 @@ var toolCatalog = []ToolSpec{
 		Description: "Expand matches from compressed session history when the seahorse context manager is active.",
 		ReadOnly:    true,
 	},
+	{
+		Name:     "session_search",
+		Category: "memory",
+		Description: "Search and read past sessions (session_search, session_history) " +
+			"when the legacy context manager is active. Default visibility is chat; " +
+			"channel and agent expose other users' chats.",
+	},
 	{Name: "i2c", Category: "hardware", Description: "Interact with I2C hardware devices exposed on the host."},
 	{Name: "spi", Category: "hardware", Description: "Interact with SPI hardware devices exposed on the host."},
 	{Name: "serial", Category: "hardware", Description: "Interact with serial ports exposed on the host."},
 	{
 		Name:        "tool_search",
-		ConfigKey:   "mcp.discovery.enabled",
+		ConfigKey:   mcpDiscoveryConfigKey,
 		Category:    "discovery",
+		Discovery:   true,
 		Description: "Discover hidden MCP tools by natural-language search when tool discovery is enabled.",
+	},
+	{
+		Name:        "tool_describe",
+		ConfigKey:   mcpDiscoveryConfigKey,
+		Category:    "discovery",
+		Discovery:   true,
+		Description: "Load the parameter schema of a deferred MCP tool before invoking it.",
+		ReadOnly:    true,
+	},
+	{
+		Name:        "tool_call",
+		ConfigKey:   mcpDiscoveryConfigKey,
+		Category:    "discovery",
+		Discovery:   true,
+		Description: "Invoke a deferred MCP tool discovered with tool_search when tool discovery is enabled.",
+		ReadOnly:    true,
 	},
 }
 
@@ -172,8 +219,10 @@ func (t *ToolsConfig) IsToolEnabled(name string) bool {
 
 // SetToolEnabled toggles a tool and enables the tools it depends on.
 func (t *ToolsConfig) SetToolEnabled(name string, enabled bool) error {
-	switch name {
-	case "tool_search":
+	if spec, ok := findToolSpec(name); ok && spec.Discovery {
+		if spec.ReadOnly {
+			return fmt.Errorf("tool %q cannot be updated", name)
+		}
 		t.MCP.Discovery.Enabled = enabled
 		if enabled {
 			t.MCP.Enabled = true
@@ -227,11 +276,19 @@ func (c *Config) SetToolEnabled(name string, enabled bool) error {
 // no ToolsConfig switch. The Web UI uses the catalog for names that live
 // outside ToolsConfig (memory, delegate, context-manager tools).
 func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
+	if spec, ok := findToolSpec(name); ok {
+		if spec.Discovery {
+			return &t.MCP.Discovery.Enabled
+		}
+		name = spec.Key()
+	}
 	switch name {
 	case "append_file":
 		return &t.AppendFile.Enabled
 	case "cron":
 		return &t.Cron.Enabled
+	case "delete_file":
+		return &t.DeleteFile.Enabled
 	case "edit_file":
 		return &t.EditFile.Enabled
 	case "exec":
@@ -268,6 +325,8 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.SendFile.Enabled
 	case "send_tts":
 		return &t.SendTTS.Enabled
+	case "session_search", "session_history":
+		return &t.SessionSearch.Enabled
 	case "serial":
 		return &t.Serial.Enabled
 	case "skills":
@@ -282,8 +341,6 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.Subagent.Enabled
 	case "todo":
 		return &t.Todo.Enabled
-	case "tool_search":
-		return &t.MCP.Discovery.Enabled
 	case "web", "web_search":
 		return &t.Web.Enabled
 	case "web_fetch":

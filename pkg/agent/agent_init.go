@@ -10,23 +10,24 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
-	"github.com/sipeed/picoclaw/pkg/audio/tts"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/commands"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/redact"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/state"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	hardwaretools "github.com/sipeed/picoclaw/pkg/tools/hardware"
-	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/agent/interfaces"
+	"github.com/afjcjsbx/picoclaw/pkg/audio/tts"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/commands"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/state"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	hardwaretools "github.com/afjcjsbx/picoclaw/pkg/tools/hardware"
+	integrationtools "github.com/afjcjsbx/picoclaw/pkg/tools/integration"
+	recalltools "github.com/afjcjsbx/picoclaw/pkg/tools/recall"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // newRateLimiterRegistry registers rate limiters for every candidate set an
@@ -184,6 +185,18 @@ func registerSharedTools(
 
 		if cfg.Tools.IsToolEnabled("self") {
 			agent.Tools.Register(newSelfTool(al, cfg.Tools.Self.Write))
+		}
+		// Past-session recall exists for the legacy context manager, whose
+		// compaction deletes what it summarizes; seahorse has short_grep. The
+		// runtime type is checked, not the config string: seahorse falls back to
+		// legacy when it cannot start. Ephemeral sessions never read persisted
+		// transcripts, so they must not expose tools backed by workspace/sessions.
+		if _, legacy := al.contextManager.(*legacyContextManager); legacy &&
+			!cfg.EphemeralSessions && cfg.Tools.IsToolEnabled("session_search") {
+			search, history := recalltools.NewSessionTools(
+				filepath.Join(agent.Workspace, "sessions"), cfg.Tools.SessionSearch.Visibility)
+			agent.Tools.Register(search)
+			agent.Tools.Register(history)
 		}
 		if cfg.Tools.IsToolEnabled("web") {
 			searchTool, err := integrationtools.NewWebSearchTool(integrationtools.WebSearchToolOptionsFromConfig(cfg))

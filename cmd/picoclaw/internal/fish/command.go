@@ -6,7 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/fish"
+	"github.com/afjcjsbx/picoclaw/pkg/fish"
 )
 
 // NewFishCommand 注册 `picoclaw fish` 子命令树。

@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/fish"
+	"github.com/afjcjsbx/picoclaw/pkg/fish"
 )
 
 func newMoodCommand(workspace func() string) *cobra.Command {

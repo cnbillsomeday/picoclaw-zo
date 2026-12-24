@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/fish"
+	"github.com/afjcjsbx/picoclaw/pkg/fish"
 )
 
 const (

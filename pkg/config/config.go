@@ -16,10 +16,10 @@ import (
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
-	"github.com/sipeed/picoclaw/pkg"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	providercommon "github.com/sipeed/picoclaw/pkg/providers/common"
+	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
 )
 
 // rrCounter is a global counter for round-robin load balancing across models.
@@ -55,6 +55,11 @@ type Config struct {
 	A2AAgents A2AAgents `json:"a2a_agents,omitempty" yaml:"a2a_agents,omitempty"`
 	// BuildInfo contains build-time version information
 	BuildInfo BuildInfo `json:"build_info,omitempty" yaml:"-"`
+
+	// EphemeralSessions is a runtime-only flag used by headless CLI runs
+	// (--no-session). When true agents keep conversation state in memory and
+	// no session or context-manager store is created or written to disk.
+	EphemeralSessions bool `json:"-" yaml:"-"`
 
 	// cache for sensitive values and compiled regex (computed once)
 	sensitiveCache *SensitiveDataCache
@@ -312,6 +317,10 @@ type ProcessHookConfig struct {
 	Env       map[string]string `json:"env,omitempty"`
 	Observe   []string          `json:"observe,omitempty"`
 	Intercept []string          `json:"intercept,omitempty"`
+	// FailOpen opts this process hook out of fail-closed before_tool /
+	// before_llm handling. Default false denies tools or aborts turns when the
+	// hook errors or times out.
+	FailOpen bool `json:"fail_open,omitempty"`
 }
 
 // BuildInfo contains build-time version information
@@ -696,10 +705,10 @@ const (
 	DefaultRunBudgetWarningThreshold = 0.8
 )
 
-// LoopDetectionConfig controls detection of consecutive identical tool calls
-// (same arguments and same result) and of one tool failing over and over,
-// whatever its arguments. It also caps the web searches and subagent spawns of
-// a single turn (0 disables a cap).
+// LoopDetectionConfig controls detection of repeated identical tool calls
+// (same arguments and same result) anywhere in the sliding window, and of one
+// tool failing over and over, whatever its arguments. It also caps the web
+// searches and subagent spawns of a single turn (0 disables a cap).
 // It is enabled by default; set enabled to false to turn every check off.
 type LoopDetectionConfig struct {
 	Enabled                  bool `json:"enabled"                    env:"PICOCLAW_AGENTS_DEFAULTS_LOOP_DETECTION_ENABLED"`
@@ -2015,6 +2024,26 @@ type LoadVideoToolConfig struct {
 }
 
 const (
+	// SessionVisibilityChat isolates session_search and session_history to
+	// sessions of the caller's account and chat. It is the default.
+	SessionVisibilityChat = "chat"
+	// SessionVisibilityChannel limits them to sessions of the calling channel,
+	// including other users' chats on that channel. It is opt-in.
+	SessionVisibilityChannel = "channel"
+	// SessionVisibilityAgent lets session_search and session_history read every
+	// session of the agent. It is opt-in and only safe for a trusted
+	// single-user deployment.
+	SessionVisibilityAgent = "agent"
+)
+
+// SessionSearchToolConfig configures session_search and session_history, which
+// share one switch. They exist only under the legacy context manager.
+type SessionSearchToolConfig struct {
+	ToolConfig `       yaml:"-" envPrefix:"PICOCLAW_TOOLS_SESSION_SEARCH_"`
+	Visibility string `                                                    json:"visibility,omitempty" env:"PICOCLAW_TOOLS_SESSION_SEARCH_VISIBILITY"`
+}
+
+const (
 	// ReadFileModeAuto returns line-numbered output for text files and falls
 	// back to raw byte output for binary files.
 	ReadFileModeAuto  = "auto"
@@ -2061,6 +2090,7 @@ type ToolsConfig struct {
 	MediaCleanup        MediaCleanupConfig      `json:"media_cleanup"          yaml:"-"`
 	MCP                 MCPConfig               `json:"mcp"                    yaml:"-"`
 	AppendFile          ToolConfig              `json:"append_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_APPEND_FILE_"`
+	DeleteFile          ToolConfig              `json:"delete_file"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_DELETE_FILE_"`
 	EditFile            ToolConfig              `json:"edit_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_EDIT_FILE_"`
 	FindSkills          ToolConfig              `json:"find_skills"            yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_FIND_SKILLS_"`
 	I2C                 ToolConfig              `json:"i2c"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_I2C_"`
@@ -2076,6 +2106,7 @@ type ToolsConfig struct {
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`
 	SendFile            ToolConfig              `json:"send_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_FILE_"`
 	SendTTS             ToolConfig              `json:"send_tts"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEND_TTS_"`
+	SessionSearch       SessionSearchToolConfig `json:"session_search"         yaml:"-"`
 	Spawn               ToolConfig              `json:"spawn"                  yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_"`
 	SpawnStatus         ToolConfig              `json:"spawn_status"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPAWN_STATUS_"`
 	SPI                 ToolConfig              `json:"spi"                    yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SPI_"`

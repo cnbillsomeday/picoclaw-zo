@@ -12,8 +12,8 @@ import (
 
 	"github.com/cnbillsomeday/agent-a2a-platform/client"
 	"github.com/cnbillsomeday/agent-a2a-platform/server"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 // TestIntegrationOutboundStripsFish 验证出站清洗：agent 的 fish 注入段（整块或

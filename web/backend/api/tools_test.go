@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
 )
 
 func TestHandleListTools(t *testing.T) {
@@ -77,6 +77,24 @@ func TestHandleListTools(t *testing.T) {
 		t.Fatalf(
 			"tool_search config_key = %q, want mcp.discovery.enabled",
 			gotTools["tool_search"].ConfigKey,
+		)
+	}
+	if gotTools["tool_call"].Status != "enabled" {
+		t.Fatalf("tool_call status = %q, want enabled", gotTools["tool_call"].Status)
+	}
+	if !gotTools["tool_call"].ReadOnly {
+		t.Fatal("tool_call should be read-only")
+	}
+	if gotTools["tool_describe"].Status != "enabled" {
+		t.Fatalf("tool_describe status = %q, want enabled", gotTools["tool_describe"].Status)
+	}
+	if !gotTools["tool_describe"].ReadOnly {
+		t.Fatal("tool_describe should be read-only")
+	}
+	if gotTools["tool_describe"].ConfigKey != "mcp.discovery.enabled" {
+		t.Fatalf(
+			"tool_describe config_key = %q, want mcp.discovery.enabled",
+			gotTools["tool_describe"].ConfigKey,
 		)
 	}
 	if gotTools["self"].Status != "enabled" {
@@ -154,6 +172,37 @@ func TestHandleListTools(t *testing.T) {
 				t.Fatalf("serial = %#v, want blocked/requires_serial_platform", gotTools["serial"])
 			}
 		}
+	}
+}
+
+func TestBuildToolSupportDiscoveryBridgeStatus(t *testing.T) {
+	tests := []struct {
+		name             string
+		mcpEnabled       bool
+		discoveryEnabled bool
+		want             string
+	}{
+		{name: "disabled by default", want: "disabled"},
+		{name: "mcp disabled", discoveryEnabled: true, want: "disabled"},
+		{name: "discovery switch disabled", mcpEnabled: true, want: "disabled"},
+		{name: "enabled", mcpEnabled: true, discoveryEnabled: true, want: "enabled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Tools.MCP.Enabled = tt.mcpEnabled
+			cfg.Tools.MCP.Discovery.Enabled = tt.discoveryEnabled
+
+			items := make(map[string]toolSupportItem)
+			for _, item := range buildToolSupport(cfg) {
+				items[item.Name] = item
+			}
+			for _, name := range []string{"tool_search", "tool_describe", "tool_call"} {
+				if got := items[name].Status; got != tt.want {
+					t.Fatalf("%s status = %q, want %q", name, got, tt.want)
+				}
+			}
+		})
 	}
 }
 
@@ -769,11 +818,11 @@ func TestToolCatalogIncludesRuntimeTools(t *testing.T) {
 	}
 
 	for _, name := range []string{
-		"read_file", "write_file", "edit_file", "append_file", "list_dir", "search_files", "exec",
+		"read_file", "write_file", "edit_file", "append_file", "delete_file", "list_dir", "search_files", "exec",
 		"cron", "web_search", "web_fetch", "message", "reaction", "send_file", "load_image",
 		"send_tts", "image_generate", "find_skills", "install_skill", "spawn", "subagent",
 		"spawn_status", "self", "todo", "memory", "short_grep", "short_expand",
-		"i2c", "spi", "serial", "tool_search",
+		"i2c", "spi", "serial", "tool_search", "tool_describe", "tool_call",
 	} {
 		if _, ok := items[name]; !ok {
 			t.Errorf("tool %q missing from catalog", name)
@@ -874,6 +923,46 @@ func TestToolCatalogNewToggles(t *testing.T) {
 				if status != want {
 					t.Fatalf("status = %q, want %q", status, want)
 				}
+			}
+		})
+	}
+}
+
+func TestToolCatalogSessionSearchStates(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       bool
+		contextMgr    string
+		wantStatus    string
+		wantReasonKey string
+	}{
+		{"legacy default", true, "", "enabled", ""},
+		{"legacy explicit", true, "legacy", "enabled", ""},
+		{"seahorse blocks", true, "seahorse", "blocked", "requires_legacy_context_manager"},
+		{"switched off", false, "", "disabled", ""},
+		{"switched off under seahorse", false, "seahorse", "disabled", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Tools.SessionSearch.Enabled = tt.enabled
+			cfg.Agents.Defaults.ContextManager = tt.contextMgr
+
+			var got *toolSupportItem
+			for _, item := range buildToolSupport(cfg) {
+				if item.Name == "session_search" {
+					got = &item
+				}
+			}
+			if got == nil {
+				t.Fatal("session_search missing from the catalog")
+			}
+			if got.Status != tt.wantStatus || got.ReasonCode != tt.wantReasonKey {
+				t.Fatalf("session_search = %q/%q, want %q/%q",
+					got.Status, got.ReasonCode, tt.wantStatus, tt.wantReasonKey)
+			}
+			if got.ReadOnly {
+				t.Fatal("session_search must be toggleable from the web UI")
 			}
 		})
 	}

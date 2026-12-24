@@ -13,8 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/fish"
-	"github.com/sipeed/picoclaw/pkg/mcpserver"
+	"github.com/afjcjsbx/picoclaw/pkg/fish"
+	"github.com/afjcjsbx/picoclaw/pkg/mcpserver"
 )
 
 var allowedScopes = map[string]bool{

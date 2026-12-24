@@ -21,9 +21,9 @@ import (
 	"github.com/cnbillsomeday/agent-a2a-platform/client"
 	"github.com/cnbillsomeday/agent-a2a-platform/server"
 	"github.com/cnbillsomeday/agent-a2a-platform/wire"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
 )
 
 // TestIntegrationChannelServerTurnEnd runs the real HTTP path end to end:

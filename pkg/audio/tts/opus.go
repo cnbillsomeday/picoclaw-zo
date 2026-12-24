@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	audioutil "github.com/sipeed/picoclaw/pkg/audio"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/media"
+	audioutil "github.com/afjcjsbx/picoclaw/pkg/audio"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
 )
 
 const opusTranscodeTimeout = 60 * time.Second

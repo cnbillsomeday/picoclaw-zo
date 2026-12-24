@@ -20,15 +20,15 @@ import (
 	"github.com/cnbillsomeday/agent-a2a-platform/client"
 	"github.com/cnbillsomeday/agent-a2a-platform/proactive"
 	"github.com/cnbillsomeday/agent-a2a-platform/wire"
-	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/channels"
-	"github.com/sipeed/picoclaw/pkg/config"
-	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/afjcjsbx/picoclaw/pkg/bus"
+	"github.com/afjcjsbx/picoclaw/pkg/channels"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	runtimeevents "github.com/afjcjsbx/picoclaw/pkg/events"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/redact"
 
 	// 只为让出站清洗（fish 注入段）在通道进程里也自动注册。
-	_ "github.com/sipeed/picoclaw/pkg/fish"
+	_ "github.com/afjcjsbx/picoclaw/pkg/fish"
 )
 
 const (

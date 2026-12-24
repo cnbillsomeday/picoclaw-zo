@@ -14,14 +14,14 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/constants"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/skills"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/skills"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	"github.com/afjcjsbx/picoclaw/pkg/utils"
 )
 
 type ContextBuilder struct {
@@ -208,22 +208,21 @@ func (cb *ContextBuilder) getIdentity(includeToolUseRule bool) string {
 	}
 	accuracyRule := "**Be helpful and accurate** - Briefly explain what you're doing."
 	if includeToolUseRule {
-		accuracyRule = "**Be helpful and accurate** - When using tools, briefly explain what you're doing."
+		accuracyRule = "**Be helpful and accurate** - Briefly explain what you're doing when using tools."
 	}
 	rules = append(
 		rules,
 		accuracyRule,
-		"**Context summaries** - Conversation summaries provided as context are approximate references only. They may be incomplete or outdated. Always defer to explicit user instructions over summary content.",
+		"**Context summaries** - Summaries in context are approximate references only, possibly incomplete or outdated. Always defer to explicit user instructions over summary content.",
 	)
 	if includeToolUseRule && cb.memory.cfg.Enabled {
 		rules = append(
 			rules,
 			fmt.Sprintf(
-				"**Memory** - Save durable, reusable facts with the memory tool, 1-2 compact lines each "+
-					"(target memory = lasting facts, target user = who I am). Put the day's work, technical details, "+
-					"investigations and logs in the daily note %s/memory/YYYYMM/YYYYMMDD.md instead. "+
-					"A write shows up in your prompt from the next session. "+
-					"If memory is shown as truncated or the tool refuses a write, consolidate or remove entries.",
+				"**Memory** - Save durable, reusable facts with the memory tool (1-2 compact lines; target memory = lasting facts, target user = who I am). "+
+					"Put the day's work, technical details, investigations and logs in daily note %s/memory/YYYYMM/YYYYMMDD.md instead. "+
+					"Writes appear in your prompt from the next session. "+
+					"If memory is truncated or a write is refused, consolidate or remove entries.",
 				workspacePath,
 			),
 		)
@@ -367,8 +366,10 @@ func formatBoundaryPathList(paths []string) string {
 
 func formatToolDiscoveryRule() string {
 	return fmt.Sprintf(
-		`5. **Tool Discovery** - Some MCP tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search using the "%s" tool before giving up. Found tools will temporarily unlock for your next turn.`,
+		`5. **Tool Discovery** - Some tools may be deferred and absent from your visible tool list. If a needed capability is not visible, search with "%s"; use "%s" to load a missing schema, then invoke with "%s".`,
 		tools.ToolSearchName,
+		tools.ToolDescribeName,
+		tools.ToolCallName,
 	)
 }
 
@@ -527,7 +528,7 @@ func (cb *ContextBuilder) memoryPromptPart(sessionKey string) (PromptPart, bool)
 		Slot:    PromptSlotMemory,
 		Source:  PromptSource{ID: PromptSourceMemory},
 		Content: "# Memory\n\n" + snapshot,
-		Cache:   PromptCacheEphemeral,
+		Cache:   PromptCacheNone,
 	}, true
 }
 
@@ -614,11 +615,21 @@ func (cb *ContextBuilder) buildSystemPromptForRequest(
 	})
 	staticPrompt := renderPromptPartsLegacy(parts)
 	blocks := make([]providers.ContentBlock, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		if strings.TrimSpace(part.Content) == "" {
 			continue
 		}
-		blocks = append(blocks, promptContentBlock(part, cacheControlForPromptPart(part)))
+		// Only the first (most stable) part carries the system-prefix
+		// breakpoint. Later parts belong to the volatile suffix; the provider
+		// adapter covers them through the rolling message breakpoints instead
+		// of spending one slot per block.
+		var cacheControl *providers.CacheControl
+		if i == 0 {
+			cacheControl = &providers.CacheControl{Type: "ephemeral"}
+		} else {
+			part.Cache = PromptCacheNone
+		}
+		blocks = append(blocks, promptContentBlock(part, cacheControl))
 	}
 	return staticPrompt, blocks
 }
@@ -1102,6 +1113,11 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 			if strings.TrimSpace(overlay.Content) == "" {
 				continue
 			}
+			// The static block above owns the only system-prefix breakpoint.
+			// Memory, skills, discovery notices, MCP notices and overlays are
+			// part of the volatile suffix; they are covered by the rolling
+			// message breakpoints, not by one cache_control per block.
+			overlay.Cache = PromptCacheNone
 			stringParts = append(stringParts, overlay.Content)
 			contentBlocks = append(contentBlocks, promptContentBlock(overlay, nil))
 		}

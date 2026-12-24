@@ -11,18 +11,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/fileutil"
-	"github.com/sipeed/picoclaw/pkg/isolation"
-	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/media"
-	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/routing"
-	"github.com/sipeed/picoclaw/pkg/session"
-	"github.com/sipeed/picoclaw/pkg/tools"
-	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
+	"github.com/afjcjsbx/picoclaw/pkg/isolation"
+	"github.com/afjcjsbx/picoclaw/pkg/logger"
+	"github.com/afjcjsbx/picoclaw/pkg/media"
+	"github.com/afjcjsbx/picoclaw/pkg/memory"
+	"github.com/afjcjsbx/picoclaw/pkg/providers"
+	"github.com/afjcjsbx/picoclaw/pkg/routing"
+	"github.com/afjcjsbx/picoclaw/pkg/session"
+	"github.com/afjcjsbx/picoclaw/pkg/tools"
+	fstools "github.com/afjcjsbx/picoclaw/pkg/tools/fs"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 // AgentInstance represents a fully configured agent with its own workspace,
@@ -195,6 +195,11 @@ func NewAgentInstance(
 		appendTool.SetMemoryFiles(memoryFiles)
 		toolsRegistry.Register(appendTool)
 	}
+	if cfg.Tools.IsToolEnabled("delete_file") {
+		deleteTool := fstools.NewDeleteFileTool(workspace, restrict, allowWritePaths)
+		deleteTool.SetMemoryFiles(memoryFiles)
+		toolsRegistry.Register(deleteTool)
+	}
 	// Build write_file's copy from the registered editors so it steers the agent
 	// to edit_file/append_file only when those tools are actually available.
 	if cfg.Tools.IsToolEnabled("write_file") {
@@ -233,12 +238,18 @@ func NewAgentInstance(
 		}
 	}
 
-	sessionsDir := filepath.Join(workspace, "sessions")
-	sessions, err := initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
-	if err != nil {
-		logger.ErrorCF("agent", "Failed to initialize session store",
-			map[string]any{"dir": sessionsDir, "error": err.Error()})
-		panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+	var sessions session.SessionStore
+	if cfg.EphemeralSessions {
+		sessions = newEphemeralSession()
+	} else {
+		sessionsDir := filepath.Join(workspace, "sessions")
+		var err error
+		sessions, err = initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
+		if err != nil {
+			logger.ErrorCF("agent", "Failed to initialize session store",
+				map[string]any{"dir": sessionsDir, "error": err.Error()})
+			panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+		}
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)

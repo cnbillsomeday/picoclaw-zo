@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/afjcjsbx/picoclaw/pkg/credential"
 )
 
 // mustSetupSSHKey generates a temporary Ed25519 SSH key in t.TempDir() and sets
@@ -2344,7 +2344,8 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
           "HOOK_MODE": "rewrite"
         },
         "observe": ["turn_start", "turn_end"],
-        "intercept": ["before_tool", "approve_tool"]
+        "intercept": ["before_tool", "approve_tool"],
+        "fail_open": true
       }
     },
     "builtins": {
@@ -2391,6 +2392,9 @@ func TestLoadConfig_HooksProcessConfig(t *testing.T) {
 	}
 	if len(processCfg.Intercept) != 2 || processCfg.Intercept[1] != "approve_tool" {
 		t.Fatalf("Intercept = %v", processCfg.Intercept)
+	}
+	if !processCfg.FailOpen {
+		t.Fatal("expected fail_open to be true")
 	}
 
 	builtinCfg, ok := cfg.Hooks.Builtins["audit"]
@@ -4197,5 +4201,39 @@ func TestConfigExample_LoadVideoMatchesDefaults(t *testing.T) {
 		got.TimeoutSeconds != want.TimeoutSeconds ||
 		got.Temperature == nil || *got.Temperature != *want.Temperature {
 		t.Fatalf("config.example.json tools.load_video = %+v, defaults = %+v", got, want)
+	}
+}
+
+func TestDefaultConfig_SessionSearchEnabled(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, name := range []string{"session_search", "session_history"} {
+		if !cfg.Tools.IsToolEnabled(name) {
+			t.Fatalf("%s must be on by default", name)
+		}
+	}
+	if got := cfg.Tools.SessionSearch.Visibility; got != SessionVisibilityChat {
+		t.Fatalf("visibility = %q, want %q", got, SessionVisibilityChat)
+	}
+
+	// One switch governs both tools: session_history must not fail open.
+	if err := cfg.Tools.SetToolEnabled("session_search", false); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.IsToolEnabled("session_history") {
+		t.Fatal("session_history must follow tools.session_search.enabled")
+	}
+}
+
+func TestConfigExample_SessionSearchMatchesDefaults(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "config", "config.example.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(config.example.json) error: %v", err)
+	}
+	var example Config
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatalf("Unmarshal(config.example.json) error: %v", err)
+	}
+	if got, want := example.Tools.SessionSearch, DefaultConfig().Tools.SessionSearch; got != want {
+		t.Fatalf("config.example.json tools.session_search = %+v, defaults = %+v", got, want)
 	}
 }

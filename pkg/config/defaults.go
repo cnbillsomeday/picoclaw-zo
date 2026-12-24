@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 
-	"github.com/sipeed/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg"
 )
 
 // DefaultConfig returns the default configuration for PicoClaw.
@@ -452,6 +452,10 @@ func DefaultConfig() *Config {
 				Enabled: true,
 			},
 			SendTTS: ToolConfig{},
+			SessionSearch: SessionSearchToolConfig{
+				ToolConfig: ToolConfig{Enabled: true},
+				Visibility: SessionVisibilityChat,
+			},
 			MCP: MCPConfig{
 				ToolConfig: ToolConfig{},
 				Discovery: ToolDiscoveryConfig{
@@ -462,6 +466,9 @@ func DefaultConfig() *Config {
 				Servers:            map[string]MCPServerConfig{},
 			},
 			AppendFile: ToolConfig{
+				Enabled: true,
+			},
+			DeleteFile: ToolConfig{
 				Enabled: true,
 			},
 			EditFile: ToolConfig{

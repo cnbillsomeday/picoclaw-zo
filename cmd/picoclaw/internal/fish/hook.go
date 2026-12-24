@@ -3,7 +3,7 @@ package fish
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/sipeed/picoclaw/pkg/fishhook"
+	"github.com/afjcjsbx/picoclaw/pkg/fishhook"
 )
 
 func newHookCommand(workspace func() string) *cobra.Command {

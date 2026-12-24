@@ -156,7 +156,7 @@ func TestTextKeepsOrdinaryText(t *testing.T) {
 	cases := []string{
 		`SomeVeryLongCamelCaseIdentifierNameXYZ1234`,
 		`commit e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
-		`https://github.com/sipeed/picoclaw/blob/main/README.md`,
+		`https://github.com/afjcjsbx/picoclaw/blob/main/README.md`,
 	}
 	for _, line := range cases {
 		if got := Text(line); got != line {
@@ -185,7 +185,7 @@ func TestTextCleanLinesDoNotAllocate(t *testing.T) {
 	lines := []string{
 		"starting gateway on port 18790",
 		"loaded 12 tools for agent main",
-		"https://github.com/sipeed/picoclaw/blob/main/README.md",
+		"https://github.com/afjcjsbx/picoclaw/blob/main/README.md",
 		"is this a question? maybe & maybe not",
 		"see /usr/local/share/picoclaw/some/very/long/path/that/is/not/a/real/file/at/all.txt",
 		"retry_policy: exponential-backoff-with-jitter-enabled-by-default",

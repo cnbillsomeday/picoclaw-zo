@@ -18,6 +18,7 @@ import {
   IconSearch,
   IconTerminal2,
   IconTool,
+  IconTrash,
   IconUsers,
   IconVolume,
   IconWorld,
@@ -101,7 +102,14 @@ const FILE_TOOLS = new Set([
   "write_file",
   "edit_file",
   "append_file",
+  "delete_file",
 ])
+
+const SEARCH_TOOLS_DISPLAY: ToolDisplay = {
+  label: "Search tools",
+  icon: IconSearch,
+  fields: ["query"],
+}
 
 const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
   read_file: { label: "Read file", icon: IconFileText, fields: ["path"] },
@@ -113,6 +121,7 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
     icon: IconFileText,
     fields: ["path"],
   },
+  delete_file: { label: "Delete file", icon: IconTrash, fields: ["path"] },
   send_file: { label: "Send file", icon: IconFileText, fields: ["path"] },
   list_dir: { label: "List directory", icon: IconFolder, fields: ["path"] },
   search_files: {
@@ -125,7 +134,7 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
     icon: IconSearch,
     fields: ["pattern"],
   },
-  bm25_search: { label: "Search tools", icon: IconSearch, fields: ["query"] },
+  bm25_search: SEARCH_TOOLS_DISPLAY,
   web_search: { label: "Search web", icon: IconWorld, fields: ["query"] },
   web_fetch: { label: "Read webpage", icon: IconWorld, fields: ["url"] },
   exec: { label: "Run command", icon: IconTerminal2, fields: ["command"] },
@@ -168,6 +177,8 @@ const TOOL_DISPLAYS: Record<string, ToolDisplay> = {
   i2c: { label: "Use I²C", icon: IconCode, fields: ["action"] },
   spi: { label: "Use SPI", icon: IconCode, fields: ["action"] },
   serial: { label: "Use serial port", icon: IconCode, fields: ["action"] },
+  tool_search: SEARCH_TOOLS_DISPLAY,
+  tool_describe: { label: "Load tool schema", icon: IconTool },
 }
 
 function getToolDisplay(

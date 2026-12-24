@@ -99,7 +99,7 @@ The table below lists the current runtime event kinds, when they are emitted, an
 | `agent.session.summarize` | Session history summarization completes, either asynchronously after a turn or on a manual `/compact` (legacy context manager). | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | Before the agent executes a tool call. | `tool`, `args_count`; full arguments are not logged by default |
 | `agent.tool.exec_end` | After a tool call completes, including successful results, tool errors, and async results. For tools that ran concurrently it is emitted in call order once the whole parallel segment finished. | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | A tool call is skipped because the tool is unavailable, arguments are invalid, or turn control logic requires skipping it. | `tool`, `reason` |
+| `agent.tool.exec_skipped` | A tool call is skipped because the tool is unavailable, arguments are invalid, or turn control logic requires skipping it. | `tool`, `reason`, `hook_outcome` when a policy hook denied the call |
 | `agent.steering.injected` | Queued steering messages are injected into the next LLM context. | `count`, `total_content_len` |
 | `agent.follow_up.queued` | An async tool result is queued back into the inbound/follow-up flow. | `source_tool`, `content_len` |
 | `agent.interrupt.received` | A turn accepts steering, graceful interrupt, or hard-abort input. | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -122,9 +122,9 @@ Token counts on `agent.llm.response` come from the provider usage report. They s
 | `channel.lifecycle.stopped` | Channel `Stop()` succeeds. | `type` |
 | `channel.webhook.registered` | A channel webhook handler is registered on the shared HTTP mux. | `type`; scope includes `channel` |
 | `channel.webhook.unregistered` | A channel webhook handler is removed from the shared HTTP mux. | `type`; scope includes `channel` |
-| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel worker. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
+| `channel.message.outbound_queued` | An outbound text or media message is queued into its channel's pending outbound buffer. | `media`, `content_len`, `reply_to_message_id`; scope comes from the original inbound context |
 | `channel.message.outbound_sent` | An outbound text or media message is sent successfully, or a placeholder edit handled the response. | `media`, `content_len`, `message_ids`, `reply_to_message_id` |
-| `channel.message.outbound_failed` | An outbound text or media message exhausts retries or hits a permanent failure. | `media`, `content_len`, `retries`, `error`, `reply_to_message_id`; severity is `error` |
+| `channel.message.outbound_failed` | An outbound text or media message fails after exhausting retries or hitting a permanent failure, or is dropped before delivery because its channel pending queue is full (`reason=queue_full`) or its worker is stopping (`reason=worker_stopping`). | `media`, `content_len`, `error`, `reply_to_message_id`; `reason` (`queue_full`/`worker_stopping`) on drops; `retries` on delivery failures; severity is `error` |
 | `channel.rate_limited` | A channel worker is waiting for a rate-limit token and the context is canceled, interrupting this delivery. | `media`, `content_len`, `error`, `reply_to_message_id`; severity is `warn` |
 | `channel.inbound_rate_limited` | The per-sender inbound rate limit drops a message before it reaches the agent. | `sender_id`, `messages_per_minute`, `burst`; severity is `warn`; scope includes `channel` and `sender_id` |
 
@@ -205,7 +205,7 @@ Agent events add safe payload summaries:
 | `agent.session.summarize` | `summarized_messages`, `kept_messages`, `summary_len`, `omitted_oversized` |
 | `agent.tool.exec_start` | `tool`, `args_count` |
 | `agent.tool.exec_end` | `tool`, `duration_ms`, `for_llm_len`, `for_user_len`, `is_error`, `async` |
-| `agent.tool.exec_skipped` | `tool`, `reason` |
+| `agent.tool.exec_skipped` | `tool`, `reason`, `hook_outcome` |
 | `agent.steering.injected` | `count`, `total_content_len` |
 | `agent.follow_up.queued` | `source_tool`, `content_len` |
 | `agent.interrupt.received` | `interrupt_kind`, `role`, `content_len`, `queue_depth`, `hint_len` |
@@ -220,7 +220,7 @@ Agent events add safe payload summaries:
 Runtime event kinds are defined in `pkg/events/kind.go`. Event logging can select these domains:
 
 - `agent.*`: agent turn, LLM, tool, context, steering, interrupt, subturn, and error events.
-- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed, and rate limiting.
+- `channel.*`: channel lifecycle, webhook registration, outbound queued/sent/failed (including drops), and rate limiting.
 - `bus.*`: publish failures, backpressure message drops, and close lifecycle.
 - `gateway.*`: start, ready, shutdown, and reload lifecycle.
 - `mcp.*`: MCP server connection, tool discovery, and tool call events.

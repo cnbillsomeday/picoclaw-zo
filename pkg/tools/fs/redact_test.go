@@ -79,7 +79,7 @@ func TestRedactSearchSecretsKeepsOrdinaryText(t *testing.T) {
 		`func getUserProfileByAccountIdentifierAndTenantID(ctx context.Context) {`,
 		`commit e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
 		`// lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod`,
-		`https://github.com/sipeed/picoclaw/blob/main/README.md`,
+		`https://github.com/afjcjsbx/picoclaw/blob/main/README.md`,
 		`https://www.cnbc.com/2026/12/03/private-sector-jobs-adp-november-2026.html`,
 		`https://www.cnbc.com/2026/12/03/adp-private-payrolls-november-2026.html`,
 		`[76,000 new private-sector jobs](https://www.cnbc.com/2026/12/03/private-sector-jobs-adp-november-2026.html)`,

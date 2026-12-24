@@ -15,8 +15,8 @@ import (
 	"github.com/cnbillsomeday/agent-a2a-platform/client"
 	"github.com/cnbillsomeday/agent-a2a-platform/proactive"
 	"github.com/cnbillsomeday/agent-a2a-platform/wire"
-	"github.com/sipeed/picoclaw/pkg/config"
-	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/afjcjsbx/picoclaw/pkg/config"
+	toolshared "github.com/afjcjsbx/picoclaw/pkg/tools/shared"
 )
 
 const (
