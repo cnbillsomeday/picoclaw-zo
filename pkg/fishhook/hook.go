@@ -28,7 +28,7 @@ const (
 
 	hookName = "fish"
 
-	maxLineSize = 8 * 1024 * 1024
+	maxLineSize = 16 * 1024 * 1024
 	scanBufSize = 64 * 1024
 
 	// cronSessionPrefix 是 cron 触发回合的 session_key 前缀。

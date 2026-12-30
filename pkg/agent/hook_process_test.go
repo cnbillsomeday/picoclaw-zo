@@ -402,6 +402,17 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 	case "hook.hello":
 		return map[string]any{"ok": true}, nil
 	case "hook.before_llm":
+		if mode == "large" {
+			return map[string]any{
+				"action": HookActionModify,
+				"request": map[string]any{
+					"model": "large-model",
+					"messages": []map[string]any{
+						{"role": "user", "content": strings.Repeat("x", 2*1024*1024)},
+					},
+				},
+			}, nil
+		}
 		if mode != "rewrite" {
 			return map[string]any{"action": HookActionContinue}, nil
 		}
@@ -474,5 +485,30 @@ func handleProcessHookRequest(mode string, msg processHookRPCMessage) (any, *pro
 			Code:    -32601,
 			Message: "method not found",
 		}
+	}
+}
+
+func TestProcessHookBeforeLLMLargeResponse(t *testing.T) {
+	ph, err := NewProcessHook(context.Background(), "large", ProcessHookOptions{
+		Command:      processHookHelperCommand(),
+		Env:          processHookHelperEnv("large", ""),
+		InterceptLLM: true,
+	})
+	if err != nil {
+		t.Fatalf("NewProcessHook: %v", err)
+	}
+	defer func() { _ = ph.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, decision, err := ph.BeforeLLM(ctx, &LLMHookRequest{Model: "m"})
+	if err != nil {
+		t.Fatalf("BeforeLLM large response: %v", err)
+	}
+	if decision.Action != HookActionModify || req == nil || req.Model != "large-model" {
+		t.Fatalf("decision=%+v req=%v", decision, req)
+	}
+	if len(req.Messages) != 1 || len(req.Messages[0].Content) != 2*1024*1024 {
+		t.Fatalf("large message was not preserved: messages=%d", len(req.Messages))
 	}
 }
