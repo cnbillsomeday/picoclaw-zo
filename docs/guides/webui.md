@@ -61,13 +61,13 @@ Sessions last about 31 days but are invalidated when the launcher restarts, so a
 | `/agent/subagents` | Review the agent roster, configure spawn permissions and subagent model overrides, tune global sub-turn limits, and watch active subagent tasks live |
 | `/agent/cron` | View scheduled jobs with their last-run status and stats; trigger a job immediately, enable/disable, or remove it |
 | `/agent/mcp` | View MCP server connection status and tool lists; add, edit, enable/disable, and remove MCP servers |
-| `/config` | Edit agent defaults, self-evolution, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision) |
+| `/config` | Edit agent defaults, self-evolution, exec/cron controls, heartbeat, device monitoring, launcher networking/autostart, and auxiliary model assignments (compaction, vision, subagent) |
 | `/config/raw` | Edit `config.json` as raw JSON in a text area; useful for settings the form UI does not expose |
 | `/logs` | Follow the in-memory Gateway log buffer and clear it |
 
 ### Voice messages
 
-The chat composer has a microphone button to the left of the send button. Press it to record a voice message; press the stop button (or wait for the 5-minute limit) to send it immediately, so no extra send step is needed. The recording is uploaded to the Gateway and, when a voice transcription model is configured, transcribed before the agent replies. Audio never leaves your machine except for the transcription request to the configured provider. Browsers without `MediaRecorder` hide the button or show an error. The microphone API is only available in a secure context, so when the dashboard is opened over plain HTTP on a LAN address the button explains that HTTPS or localhost is required; use `http://localhost:18800` on the launcher machine or terminate TLS in front of it.
+The chat composer has a microphone button to the left of the send button. Press it to record a voice message; press the stop button (or wait for the 5-minute limit) to send it immediately, so no extra send step is needed. The recording is uploaded to the Gateway. If the active model accepts audio input natively, the clip is sent directly to that model; otherwise, when a voice transcription model is configured, it is transcribed before the agent replies. Audio never leaves your machine except for the model request or the transcription request to the configured provider. Browsers without `MediaRecorder` hide the button or show an error. The microphone API is only available in a secure context, so when the dashboard is opened over plain HTTP on a LAN address the button explains that HTTPS or localhost is required; use `http://localhost:18800` on the launcher machine or terminate TLS in front of it.
 
 ### Stopping a reply
 

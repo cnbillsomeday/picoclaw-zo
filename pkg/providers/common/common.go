@@ -324,6 +324,18 @@ func serializeToolCalls(toolCalls []ToolCall, opts SerializeOptions) []openaiToo
 	return out
 }
 
+// HasInlineAudio reports whether any message carries an inline audio part.
+func HasInlineAudio(messages []Message) bool {
+	for _, m := range messages {
+		for _, mediaURL := range m.Media {
+			if strings.HasPrefix(mediaURL, "data:audio/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ParseDataAudioURL extracts the format and base64 data from a data:audio/... URL.
 func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	if !strings.HasPrefix(mediaURL, "data:audio/") {
@@ -337,7 +349,7 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	}
 
 	format, _, _ = strings.Cut(meta, ";")
-	format = strings.TrimSpace(format)
+	format = normalizeAudioFormat(format)
 	data = strings.TrimSpace(data)
 	if format == "" || data == "" {
 		return "", "", false
@@ -345,14 +357,31 @@ func ParseDataAudioURL(mediaURL string) (format, data string, ok bool) {
 	return format, data, true
 }
 
+// normalizeAudioFormat maps MIME subtypes to the short format names expected
+// by OpenAI-compatible input_audio parts.
+func normalizeAudioFormat(format string) string {
+	format = strings.ToLower(strings.TrimSpace(format))
+	switch format {
+	case "mpeg", "mp3":
+		return "mp3"
+	case "x-wav", "wave", "x-pcm-wav", "vnd.wave":
+		return "wav"
+	case "x-m4a":
+		return "m4a"
+	default:
+		return format
+	}
+}
+
 // --- Response parsing ---
 
 // WireUsage is an OpenAI-compatible usage object, including the prompt-cache
-// breakdown that OpenAI and OpenRouter report under prompt_tokens_details.
+// breakdown that OpenAI and OpenRouter report under prompt_tokens_details and
+// the reasoning split reported under completion_tokens_details.
 //
-// DeepSeek (and a few OpenAI-compatible relays) report the same information as
-// top-level prompt_cache_hit_tokens / prompt_cache_miss_tokens instead, so both
-// shapes are decoded here.
+// DeepSeek (and a few OpenAI-compatible relays) report the same cache
+// information as top-level prompt_cache_hit_tokens / prompt_cache_miss_tokens
+// instead, so both shapes are decoded here.
 type WireUsage struct {
 	UsageInfo
 	PromptTokensDetails *struct {
@@ -363,9 +392,13 @@ type WireUsage struct {
 	// DeepSeek-style top-level cache accounting.
 	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens"`
 	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens"`
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details"`
 }
 
-// Info converts u to a UsageInfo with the cache breakdown filled in. Nil-safe.
+// Info converts u to a UsageInfo with the cache and reasoning breakdown filled
+// in. Nil-safe.
 func (u *WireUsage) Info() *UsageInfo {
 	if u == nil {
 		return nil
@@ -383,6 +416,9 @@ func (u *WireUsage) Info() *UsageInfo {
 	// Never claim more cached tokens than the prompt actually had.
 	if info.PromptTokens > 0 && info.CacheReadTokens > info.PromptTokens {
 		info.CacheReadTokens = info.PromptTokens
+	}
+	if d := u.CompletionTokensDetails; d != nil {
+		info.ReasoningTokens = d.ReasoningTokens
 	}
 	return &info
 }

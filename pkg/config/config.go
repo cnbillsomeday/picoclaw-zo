@@ -12,11 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/caarlos0/env/v11"
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/afjcjsbx/picoclaw/pkg"
+	"github.com/afjcjsbx/picoclaw/pkg/constants"
 	"github.com/afjcjsbx/picoclaw/pkg/fileutil"
 	"github.com/afjcjsbx/picoclaw/pkg/logger"
 	providercommon "github.com/afjcjsbx/picoclaw/pkg/providers/common"
@@ -247,16 +249,121 @@ func (c EvolutionConfig) EffectiveColdPathTimes() []string {
 	return out
 }
 
+// Isolation backend names. "auto" selects the native backend for the current
+// platform; the other values are explicit choices.
+const (
+	IsolationBackendAuto       = "auto"
+	IsolationBackendBubblewrap = "bubblewrap"
+	IsolationBackendSeatbelt   = "seatbelt"
+	IsolationBackendWindows    = "windows"
+	IsolationBackendDocker     = "docker"
+)
+
 // IsolationConfig controls subprocess isolation for commands started by PicoClaw.
 // It is applied by the isolation package rather than by sandboxing the main process.
 type IsolationConfig struct {
-	Enabled     bool         `json:"enabled,omitempty"`
-	ExposePaths []ExposePath `json:"expose_paths,omitempty"`
-	// BlockNetwork drops the sandbox off the host network namespace so loopback
-	// services, cloud metadata endpoints, and sidecar daemons are unreachable from
-	// child processes. Default false (host network shared). Linux only; preflight
-	// rejects this on macOS and Windows.
+	Enabled     bool                  `json:"enabled,omitempty"`
+	Backend     string                `json:"backend,omitempty"`
+	ExposePaths []ExposePath          `json:"expose_paths,omitempty"`
+	Docker      DockerIsolationConfig `json:"docker,omitempty"`
+	// BlockNetwork keeps child processes off the host network. On Linux this
+	// uses a network namespace; on the Docker backend it maps to --network none.
+	// Default false (host network shared).
 	BlockNetwork bool `json:"block_network,omitempty"`
+}
+
+// DockerIsolationConfig controls the Docker isolation backend. Every child
+// process runs with docker run inside Image, which must provide the command,
+// its runtime dependencies and a POSIX shell for the exec tool.
+type DockerIsolationConfig struct {
+	Image string `json:"image,omitempty"`
+	// MCPImage is an optional Docker image override for MCP stdio servers.
+	// Empty uses Image; a server entry can override it with isolation_image.
+	MCPImage string `json:"mcp_image,omitempty"`
+	// Host is an optional Docker daemon endpoint (DOCKER_HOST syntax, for
+	// example ssh://user@host or tcp://host:2376). Empty uses Docker's normal
+	// DOCKER_HOST / context / default endpoint resolution.
+	Host string `json:"host,omitempty"`
+	// RemoteRoot is the instance-root path on the Docker host when the daemon
+	// runs on another machine with a shared filesystem at a different path.
+	// Empty keeps the local path. Container targets keep the local paths.
+	RemoteRoot string   `json:"remote_root,omitempty"`
+	Network    string   `json:"network,omitempty"`
+	User       string   `json:"user,omitempty"`
+	Pull       string   `json:"pull,omitempty"`
+	ExtraArgs  []string `json:"extra_args,omitempty"`
+}
+
+// EffectiveBackend normalizes the configured backend name. Unknown values are
+// returned lowercased so preflight can report them instead of silently falling
+// back to the platform default.
+func (c IsolationConfig) EffectiveBackend() string {
+	switch strings.ToLower(strings.TrimSpace(c.Backend)) {
+	case "", IsolationBackendAuto, "native":
+		return IsolationBackendAuto
+	case IsolationBackendBubblewrap, "bwrap":
+		return IsolationBackendBubblewrap
+	case IsolationBackendSeatbelt, "sandbox-exec", "sandbox_exec":
+		return IsolationBackendSeatbelt
+	case IsolationBackendWindows, "restricted-token", "restricted_token":
+		return IsolationBackendWindows
+	case IsolationBackendDocker:
+		return IsolationBackendDocker
+	default:
+		return strings.ToLower(strings.TrimSpace(c.Backend))
+	}
+}
+
+// EffectiveDockerNetwork returns the container network mode. block_network
+// forces none; otherwise an empty docker.network keeps Docker's default network.
+func (c IsolationConfig) EffectiveDockerNetwork() string {
+	if c.BlockNetwork {
+		return "none"
+	}
+	return c.Docker.EffectiveNetwork()
+}
+
+// DockerNetworkEnabled reports whether containers can use networking.
+func (c IsolationConfig) DockerNetworkEnabled() bool {
+	return !strings.EqualFold(c.EffectiveDockerNetwork(), "none")
+}
+
+// EffectiveNetwork returns the docker --network value to use. An empty value
+// keeps Docker's default network; "none" disables container networking.
+func (c DockerIsolationConfig) EffectiveNetwork() string {
+	value := strings.TrimSpace(c.Network)
+	if strings.EqualFold(value, "none") {
+		return "none"
+	}
+	return value
+}
+
+// EffectiveMCPImage returns the image for MCP stdio servers: mcp_image when
+// set, otherwise the base image used by other isolated commands.
+func (c DockerIsolationConfig) EffectiveMCPImage() string {
+	if value := strings.TrimSpace(c.MCPImage); value != "" {
+		return value
+	}
+	return strings.TrimSpace(c.Image)
+}
+
+// EffectivePull returns the docker --pull policy. Empty defaults to "missing".
+func (c DockerIsolationConfig) EffectivePull() string {
+	value := strings.ToLower(strings.TrimSpace(c.Pull))
+	if value == "" {
+		return "missing"
+	}
+	return value
+}
+
+// EffectiveHost returns the configured Docker daemon endpoint, if any.
+func (c DockerIsolationConfig) EffectiveHost() string {
+	return strings.TrimSpace(c.Host)
+}
+
+// EffectiveRemoteRoot returns the configured Docker-host instance-root path.
+func (c DockerIsolationConfig) EffectiveRemoteRoot() string {
+	return strings.TrimSpace(c.RemoteRoot)
 }
 
 // ExposePath describes a host path that should remain visible inside the isolated
@@ -806,6 +913,7 @@ type AgentDefaults struct {
 	ImageModel                string          `json:"image_model,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
 	ImageModelFallbacks       []string        `json:"image_model_fallbacks,omitempty"`
 	Auxiliary                 AuxiliaryModels `json:"auxiliary,omitzero"`
+	Goal                      GoalConfig      `json:"goal,omitzero"`
 	MaxTokens                 int             `json:"max_tokens"                      env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
 	ContextWindow             int             `json:"context_window,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
 	Temperature               *float64        `json:"temperature,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
@@ -818,28 +926,28 @@ type AgentDefaults struct {
 	DailySessionTokenBudget int `json:"daily_session_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SESSION_TOKEN_BUDGET"`
 	// DailySenderTokenBudget caps the provider-reported tokens a single
 	// sender may spend per local calendar day across a channel. 0 disables it.
-	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
-	SummarizeMessageThreshold int                 `json:"summarize_message_threshold"          env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
-	SummarizeTokenPercent     int                 `json:"summarize_token_percent"              env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
-	MaxMediaSize              int                 `json:"max_media_size,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
-	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
-	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
-	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
-	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
+	DailySenderTokenBudget    int                 `json:"daily_sender_token_budget,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_DAILY_SENDER_TOKEN_BUDGET"`
+	SummarizeMessageThreshold int                 `json:"summarize_message_threshold,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD"` // Deprecated: ignored; summarization is driven by SummarizeTokenPercent
+	SummarizeTokenPercent     int                 `json:"summarize_token_percent"               env:"PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_TOKEN_PERCENT"`
+	MaxMediaSize              int                 `json:"max_media_size,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_MAX_MEDIA_SIZE"`
+	MaxBootstrapChars         int                 `json:"max_bootstrap_chars,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_CHARS"`       // Caps AGENT.md/AGENTS.md, SOUL.md and IDENTITY.md; USER.md uses Memory.UserCharLimit.
+	MaxBootstrapTotalChars    int                 `json:"max_bootstrap_total_chars,omitempty"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_BOOTSTRAP_TOTAL_CHARS"` // Caps the rendered bootstrap block, headings included.
+	VisionMaxImageDimension   int                 `json:"vision_max_image_dimension,omitempty"  env:"PICOCLAW_AGENTS_DEFAULTS_VISION_MAX_IMAGE_DIMENSION"`
+	VisionJPEGQuality         int                 `json:"vision_jpeg_quality,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_VISION_JPEG_QUALITY"`
 	Routing                   *RoutingConfig      `json:"routing,omitempty"`
-	SteeringMode              string              `json:"steering_mode,omitempty"              env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
-	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"         env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
-	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"    env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
-	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                         envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
+	SteeringMode              string              `json:"steering_mode,omitempty"               env:"PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE"`           // "one-at-a-time" (default) or "all"
+	MaxParallelTurns          int                 `json:"max_parallel_turns,omitempty"          env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TURNS"`      // Max concurrent turns (0 or 1 = sequential)
+	MaxParallelToolCalls      int                 `json:"max_parallel_tool_calls,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_MAX_PARALLEL_TOOL_CALLS"` // Max concurrent tool calls of one LLM response (0 or 1 = sequential)
+	SubTurn                   SubTurnConfig       `json:"subturn"                                                                                          envPrefix:"PICOCLAW_AGENTS_DEFAULTS_SUBTURN_"`
 	ToolFeedback              ToolFeedbackConfig  `json:"tool_feedback,omitempty"`
 	LoopDetection             LoopDetectionConfig `json:"loop_detection,omitempty"`
-	SplitOnMarker             bool                `json:"split_on_marker"                      env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
-	ContextManager            string              `json:"context_manager,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
-	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
+	SplitOnMarker             bool                `json:"split_on_marker"                       env:"PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER"` // split messages on <|[SPLIT]|> marker
+	ContextManager            string              `json:"context_manager,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER"`
+	ContextManagerConfig      json.RawMessage     `json:"context_manager_config,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG"`
 	TurnProfile               TurnProfileConfig   `json:"turn_profile,omitempty"`
 	Memory                    MemoryConfig        `json:"memory,omitempty"`
-	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"            env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
-	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"     env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
+	MaxLLMRetries             int                 `json:"max_llm_retries,omitempty"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_LLM_RETRIES"`
+	LLMRetryBackoffSecs       int                 `json:"llm_retry_backoff_secs,omitempty"      env:"PICOCLAW_AGENTS_DEFAULTS_LLM_RETRY_BACKOFF_SECS"`
 	// LLMRetryOnEmptyContent retries a successful response that carries no
 	// assistant text and no tool calls instead of surfacing it as the final
 	// answer. LLMRetryOnFinishReasons lists finish_reason values that are also
@@ -879,6 +987,31 @@ type AuxiliaryModels struct {
 	// Vision handles turns that carry images. It takes precedence over
 	// agents.defaults.image_model, which keeps working when this is empty.
 	Vision string `json:"vision,omitempty"`
+	// GoalJudge evaluates /goal progress. Empty uses the agent model.
+	GoalJudge string `json:"goal_judge,omitempty"`
+	// Subagent overrides the model used by SubTurns spawned by PicoClaw.
+	// Empty keeps the base agent's own model.
+	Subagent string `json:"subagent,omitempty"`
+}
+
+// GoalConfig controls the persistent /goal loop.
+type GoalConfig struct {
+	// Enabled defaults to true when unset.
+	Enabled             *bool `json:"enabled,omitempty"`
+	MaxTurns            int   `json:"max_turns,omitempty"`
+	NotifyContinuations bool  `json:"notify_continuations,omitempty"`
+}
+
+func (g GoalConfig) GoalEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
+}
+
+// EffectiveMaxTurns is the per-goal turn budget: 250 unless set, at most 1000.
+func (g GoalConfig) EffectiveMaxTurns() int {
+	if g.MaxTurns <= 0 {
+		return 250
+	}
+	return min(g.MaxTurns, 1000)
 }
 
 // GetImageModel returns the model that handles image turns: auxiliary.vision,
@@ -1466,6 +1599,12 @@ type ModelConfig struct {
 	Streaming           ModelStreamingConfig `json:"streaming,omitzero"`              // Opt-in for provider streaming on this model entry
 	ExtraBody           map[string]any       `json:"extra_body,omitempty"`            // Additional fields to inject into request body
 	CustomHeaders       map[string]string    `json:"custom_headers,omitempty"`        // Additional headers to inject into every HTTP request
+	// InputModalities optionally declares the input types accepted by this
+	// model (for example ["text", "image", "audio"]). When non-empty it is
+	// authoritative for deciding whether audio messages can be sent directly
+	// to the model instead of being transcribed. Leave empty to use the
+	// built-in detection for known audio-capable model families.
+	InputModalities []string `json:"input_modalities,omitempty"`
 
 	// MaxTokens, Temperature and ContextWindow override the matching
 	// agents.defaults values for requests sent to this model entry. Zero (or
@@ -1618,6 +1757,64 @@ type MessageToolsConfig struct {
 	ToolConfig `yaml:"-" envPrefix:"PICOCLAW_TOOLS_MESSAGE_"`
 
 	MediaEnabled bool `json:"media_enabled" yaml:"-" env:"PICOCLAW_TOOLS_MESSAGE_MEDIA_ENABLED"`
+
+	// Targets maps a model-facing alias to a fixed destination. The message
+	// tool's `target` argument accepts only these aliases, so the model never
+	// handles the platform chat ID.
+	Targets map[string]MessageTarget `json:"targets,omitempty" yaml:"-"`
+}
+
+// MessageTarget is a named destination for the message tool.
+type MessageTarget struct {
+	// Channel is the key of the channel_list entry that delivers the message.
+	Channel string `json:"channel"`
+	// ChatID is the platform chat ID, for example "-1001234567890/8" for a
+	// Telegram forum topic. It is never shown to the model.
+	ChatID FlexibleString `json:"chat_id"`
+	// From lists the sessions that may use the target, as "*", "<channel>" or
+	// "<channel>:<chat_id>". Internal channels and the destination chat itself
+	// may always use it.
+	From []string `json:"from,omitempty"`
+}
+
+// UsableFrom reports whether a session on channel and chatID may send to the
+// target.
+func (t MessageTarget) UsableFrom(channel, chatID string) bool {
+	if constants.IsInternalChannel(channel) {
+		return true
+	}
+	if channel == t.Channel && chatID == string(t.ChatID) {
+		return true
+	}
+	return constants.SessionListed(channel, chatID, t.From)
+}
+
+// ValidateMessageTargets checks tools.message.targets.
+func (c *Config) ValidateMessageTargets() error {
+	if c == nil {
+		return nil
+	}
+	for alias, target := range c.Tools.Message.Targets {
+		field := fmt.Sprintf("tools.message.targets[%q]", alias)
+		if alias == "" || strings.ContainsFunc(alias, unicode.IsSpace) {
+			return fmt.Errorf("%s: alias must be non-empty and contain no whitespace", field)
+		}
+		if target.Channel == "" || strings.TrimSpace(target.Channel) != target.Channel {
+			return fmt.Errorf("%s: channel must be a channel_list key without surrounding whitespace", field)
+		}
+		if c.Channels.Get(target.Channel) == nil {
+			return fmt.Errorf("%s: channel %q is not in channel_list", field, target.Channel)
+		}
+		if id := string(target.ChatID); id == "" || strings.TrimSpace(id) != id {
+			return fmt.Errorf("%s: chat_id must be non-empty without surrounding whitespace", field)
+		}
+		for _, entry := range target.From {
+			if strings.TrimSpace(entry) == "" {
+				return fmt.Errorf("%s: from must not contain empty entries", field)
+			}
+		}
+	}
+	return nil
 }
 
 type BraveConfig struct {
@@ -1686,15 +1883,24 @@ func (c *KeenableConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
 // SetAPIKeys sets the Keenable API keys
 func (c *KeenableConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
-type DuckDuckGoConfig struct {
-	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_ENABLED"`
-	MaxResults int  `json:"max_results" env:"PICOCLAW_TOOLS_WEB_DUCKDUCKGO_MAX_RESULTS"`
+// FirecrawlConfig configures the Firecrawl web search provider. An API key is
+// optional: without one, requests go to Firecrawl's public keyless cloud
+// endpoint. A key switches to the authenticated API.
+type FirecrawlConfig struct {
+	Enabled    bool          `json:"enabled"           yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_ENABLED"`
+	APIKeys    SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty" env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_API_KEYS"`
+	BaseURL    string        `json:"base_url"          yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_BASE_URL"`
+	MaxResults int           `json:"max_results"       yaml:"-"                  env:"PICOCLAW_TOOLS_WEB_FIRECRAWL_MAX_RESULTS"`
 }
 
-type SogouConfig struct {
-	Enabled    bool `json:"enabled"     env:"PICOCLAW_TOOLS_WEB_SOGOU_ENABLED"`
-	MaxResults int  `json:"max_results" env:"PICOCLAW_TOOLS_WEB_SOGOU_MAX_RESULTS"`
-}
+// APIKey returns the Firecrawl API key
+func (c *FirecrawlConfig) APIKey() string { return firstKey(c.APIKeys) }
+
+// SetAPIKey sets the Firecrawl API key
+func (c *FirecrawlConfig) SetAPIKey(key string) { setKeys(&c.APIKeys, key) }
+
+// SetAPIKeys sets the Firecrawl API keys
+func (c *FirecrawlConfig) SetAPIKeys(keys []string) { setKeys(&c.APIKeys, keys...) }
 
 type GeminiSearchConfig struct {
 	Enabled    bool         `json:"enabled"          yaml:"-"                 env:"PICOCLAW_TOOLS_WEB_GEMINI_ENABLED"`
@@ -1744,8 +1950,7 @@ type WebToolsConfig struct {
 	Tavily      TavilyConfig       `yaml:"tavily,omitempty"                                       json:"tavily"`
 	Kagi        KagiConfig         `yaml:"kagi,omitempty"                                         json:"kagi"`
 	Keenable    KeenableConfig     `yaml:"keenable,omitempty"                                     json:"keenable"`
-	Sogou       SogouConfig        `yaml:"-"                                                      json:"sogou"`
-	DuckDuckGo  DuckDuckGoConfig   `yaml:"-"                                                      json:"duckduckgo"`
+	Firecrawl   FirecrawlConfig    `yaml:"firecrawl,omitempty"                                    json:"firecrawl"`
 	Gemini      GeminiSearchConfig `yaml:"gemini,omitempty"                                       json:"gemini"`
 	Perplexity  PerplexityConfig   `yaml:"perplexity,omitempty"                                   json:"perplexity"`
 	SearXNG     SearXNGConfig      `yaml:"-"                                                      json:"searxng"`
@@ -2264,6 +2469,9 @@ type MCPServerConfig struct {
 	Command string `json:"command"`
 	// Args are the arguments to pass to the command
 	Args []string `json:"args,omitempty"`
+	// IsolationImage overrides the Docker isolation image for this stdio
+	// server. Empty uses isolation.docker.mcp_image, then isolation.docker.image.
+	IsolationImage string `json:"isolation_image,omitempty"`
 	// Env are environment variables to set for the server process (stdio only)
 	Env map[string]string `json:"env,omitempty"`
 	// EnvFile is the path to a file containing environment variables (stdio only)
@@ -2458,6 +2666,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err = env.Parse(cfg); err != nil {
 		return nil, err
 	}
+	if err = applyContextManagerConfigEnv(cfg); err != nil {
+		return nil, err
+	}
 	applySkillsRegistryEnvCompat(cfg)
 
 	if err = InitChannelList(cfg.Channels); err != nil {
@@ -2473,6 +2684,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err = cfg.ValidateVoiceMode(); err != nil {
+		return nil, err
+	}
+	if err = cfg.ValidateMessageTargets(); err != nil {
 		return nil, err
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
@@ -2504,6 +2718,10 @@ func LoadConfig(path string) (*Config, error) {
 
 	cfg.Session.ApplyDmScope()
 	cfg.Session.DeriveDmScope()
+	// Build metadata belongs to the running binary, not to the config file.
+	// Always refresh it in memory so stale or empty values saved by older
+	// builds or partial config writers do not survive a load.
+	cfg.BuildInfo = CurrentBuildInfo()
 
 	return cfg, nil
 }
@@ -2630,6 +2848,7 @@ func SaveConfig(path string, cfg *Config) error {
 	if cfg.Version < CurrentVersion {
 		cfg.Version = CurrentVersion
 	}
+	cfg.BuildInfo = CurrentBuildInfo()
 	// Filter out virtual models and the fallbacks generated for them before
 	// serializing to config file
 	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))

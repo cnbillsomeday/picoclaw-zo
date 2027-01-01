@@ -56,6 +56,7 @@ type modelResponse struct {
 	ContextWindow       int                         `json:"context_window,omitempty"`
 	ThinkingLevel       string                      `json:"thinking_level,omitempty"`
 	ToolSchemaTransform string                      `json:"tool_schema_transform,omitempty"`
+	InputModalities     []string                    `json:"input_modalities,omitempty"`
 	Streaming           config.ModelStreamingConfig `json:"streaming,omitempty"`
 	ExtraBody           map[string]any              `json:"extra_body,omitempty"`
 	CustomHeaders       map[string]string           `json:"custom_headers,omitempty"`
@@ -546,6 +547,7 @@ func (h *Handler) handleListModels(w http.ResponseWriter, r *http.Request) {
 			ContextWindow:       m.ContextWindow,
 			ThinkingLevel:       m.ThinkingLevel,
 			ToolSchemaTransform: m.ToolSchemaTransform,
+			InputModalities:     m.InputModalities,
 			Streaming:           m.Streaming,
 			ExtraBody:           m.ExtraBody,
 			CustomHeaders:       m.CustomHeaders,
@@ -733,6 +735,9 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawFields["tool_schema_transform"]; !ok {
 		mc.ToolSchemaTransform = cfg.ModelList[idx].ToolSchemaTransform
+	}
+	if _, ok := rawFields["input_modalities"]; !ok {
+		mc.InputModalities = cfg.ModelList[idx].InputModalities
 	}
 	if _, ok := rawFields["provider_sort"]; !ok {
 		mc.ProviderSort = cfg.ModelList[idx].ProviderSort
@@ -1480,36 +1485,45 @@ func (h *Handler) handleTestInlineModel(w http.ResponseWriter, r *http.Request) 
 	json.NewEncoder(w).Encode(result)
 }
 
-// probeModelConnectivity performs a real network probe to verify model endpoint reachability.
+// probeModelConnectivity performs a real network probe to verify model endpoint
+// reachability. Explicit user-triggered tests use a longer timeout than the
+// local availability probes because remote endpoints may need a fresh TLS
+// handshake and return large /models catalogs.
 func probeModelConnectivity(m *config.ModelConfig) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), modelConnectivityProbeTimeout)
+	defer cancel()
+	return probeModelConnectivityContext(ctx, m)
+}
+
+func probeModelConnectivityContext(ctx context.Context, m *config.ModelConfig) bool {
 	apiBase := modelProbeAPIBase(m)
 	protocol, modelID := splitModel(m)
 
 	switch protocol {
 	case "ollama":
-		return probeOllamaModel(apiBase, modelID)
+		return probeOllamaModelContext(ctx, apiBase, modelID)
 	case "vllm", "lmstudio", "gpt4free":
-		return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+		return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "github-copilot":
-		return probeTCPService(apiBase)
+		return probeTCPServiceContext(ctx, apiBase)
 	case "anthropic", "anthropic-messages", "alibaba-coding-anthropic":
 		if hasLocalAPIBase(apiBase) {
 			// Local Anthropic-compatible endpoint (for example a proxy): the
 			// model listing contract may not be implemented, so only check TCP.
-			return probeTCPService(apiBase)
+			return probeTCPServiceContext(ctx, apiBase)
 		}
-		return probeAnthropicModel(apiBase, modelID, m.APIKey())
+		return probeAnthropicModelContext(ctx, apiBase, modelID, m.APIKey())
 	case "claude-cli":
 		return probeCommandAvailable("claude")
 	case "codex-cli":
 		return probeCommandAvailable("codex")
 	case "gemini":
-		return probeGeminiModel(apiBase, modelID, m.APIKey())
+		return probeGeminiModelContext(ctx, apiBase, modelID, m.APIKey())
 	default:
 		// For remote providers (OpenAI, Anthropic, DeepSeek, etc.),
 		// make a real GET /models request to verify connectivity and credentials.
 		if apiBase != "" {
-			return probeOpenAICompatibleModel(apiBase, modelID, m.APIKey())
+			return probeOpenAICompatibleModelContext(ctx, apiBase, modelID, m.APIKey())
 		}
 		return false
 	}

@@ -363,9 +363,31 @@ optional SQLite-backed manager:
 
 Seahorse keeps `sessions/seahorse.db` in the default agent workspace, builds an
 FTS5 index over session history, compacts old turns into multi-level summaries,
-and registers the `short_grep` and `short_expand` retrieval tools. The
-`context_manager_config` field is accepted but ignored by Seahorse, so the
-database path and session filters are not configurable.
+and registers the `short_grep` and `short_expand` retrieval tools.
+
+The `context_manager_config` block configures the summarizer used by Seahorse compaction:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "context_manager": "seahorse",
+      "context_manager_config": {
+        "summarizer_model": "qwen-low",
+        "summarizer_max_tokens": 1200,
+        "summarizer_temperature": 0.2
+      }
+    }
+  }
+}
+```
+
+- `summarizer_model` references a `model_name` from `model_list`. When empty, summarization uses `agents.defaults.auxiliary.compaction` if set, otherwise the default agent's model. An unknown name logs a warning and falls back to the default agent's model.
+- `summarizer_max_tokens` overrides the output token budget chosen by the Seahorse compaction levels. Without it, an auxiliary or configured model entry's own `max_tokens` caps the request budget.
+- `summarizer_temperature` overrides the sampling temperature used by summarizer calls.
+- Environment overrides: `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MODEL`, `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_MAX_TOKENS`, and `PICOCLAW_AGENTS_DEFAULTS_CONTEXT_MANAGER_CONFIG_SUMMARIZER_TEMPERATURE`.
+
+The database path and session filters remain non-configurable.
 
 Pruning under `session.prune` only runs when Seahorse is active. With the legacy
 manager the pruning configuration is accepted but does nothing.
@@ -594,10 +616,12 @@ The workspace restriction only controls paths. To confine child processes at the
 | Config Key | Type | Default | Description |
 |------------|------|---------|-------------|
 | `isolation.enabled` | bool | `false` | Sandbox child processes: `exec`, CLI providers, process hooks, MCP `stdio` servers and plugins |
+| `isolation.backend` | string | `"auto"` | `auto` (native platform backend), `bubblewrap`, `seatbelt`, `windows`, or `docker` |
 | `isolation.expose_paths` | array | `[]` | Host paths exposed inside the sandbox as `{source, target, mode}`, where `mode` is `ro` or `rw` |
-| `isolation.block_network` | bool | `false` | Isolate child processes from the host network namespace; Linux only. When `false`, sandboxed commands still reach host loopback, the LAN and cloud metadata endpoints |
+| `isolation.block_network` | bool | `false` | Isolate child processes from the host network: network namespace on Linux, `--network none` on Docker. Rejected on native macOS and Windows backends. When `false`, sandboxed commands still reach host loopback, the LAN and cloud metadata endpoints |
+| `isolation.docker` | object | `{}` | Docker backend settings: `image` (required), `mcp_image` (optional MCP server image), `host`, `remote_root`, `network`, `user`, `pull`, `extra_args` |
 
-Linux requires `bwrap` (bubblewrap); macOS uses Seatbelt through `sandbox-exec`; Windows applies process-level restrictions. When isolation is enabled, `HOME`, `TMPDIR` and the XDG directories are redirected to the instance root, and only an allowlist of environment variables is inherited. The workspace restriction and process isolation complement each other and do not replace each other.
+Linux requires `bwrap` (bubblewrap); macOS uses Seatbelt through `sandbox-exec`; Windows applies process-level restrictions. Setting `isolation.backend` to `docker` runs each child process in a container from `isolation.docker.image` on any platform with the Docker CLI and a reachable local or remote daemon (see [Docker](../security/isolation.md#docker) and [Remote Docker](../security/isolation.md#remote-docker)). When isolation is enabled, `HOME`, `TMPDIR` and the XDG directories are redirected to the instance root, and only an allowlist of environment variables is inherited. The workspace restriction and process isolation complement each other and do not replace each other.
 
 > ⚠️ **Warning**: `block_network` defaults to `false`, so an isolated command can still reach `127.0.0.1`, scan the LAN and brute-force the host or other devices. Set it to `true` unless `exec`, MCP servers or CLI providers need `curl`, `wget`, `git` or other outbound network access. See [Network isolation](../security/isolation.md#network-isolation).
 
@@ -626,6 +650,7 @@ By default, the `exec` tool blocks these dangerous commands (the hardline subset
 | `tools.allow_write_paths` | string[] | `[]` | Additional paths allowed for writing outside workspace, including `exec` |
 | `tools.search_files.enabled` | bool | `true` | Enables regex content search and glob/substring filename search |
 | `tools.message.media_enabled` | bool | `false` | Allows the `message` tool to attach local media files by path. This is separate from `tools.send_file.enabled`; enable it only when unified text/media/caption delivery is intended. |
+| `tools.message.targets` | object | `{}` | Named destinations (`channel`, `chat_id`, optional `from`) the `message` tool can send to with its `target` argument, without exposing the chat ID to the model. See [Messaging tools](../tools/messaging.md#named-targets). |
 
 ### Read File Mode
 
@@ -1388,11 +1413,11 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`steering_mode`** (`agents.defaults`, default `"one-at-a-time"`, env `PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE`): controls how many queued steering messages are injected between tool calls. `"one-at-a-time"` injects one steering message per inter-tool check; `"all"` drains the whole steering queue at once. See [Steering](../architecture/steering.md) for the full injection model.
 >
-> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own. The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash"}`.
+> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it) unless `agents.defaults.context_manager_config.summarizer_model` overrides it; `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own; `goal_judge` evaluates `/goal` progress (see the [Persistent Goals with /goal](goal-command.md) guide); `subagent` overrides the model used by every SubTurn spawned by PicoClaw (`spawn`, `subagent`, and `delegate`). The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash", "goal_judge": "cheap-judge-model", "subagent": "gpt-4o-mini"}`.
 >
 > **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
 >
-> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect. Summarization is driven by `summarize_token_percent` instead.
+> **`summarize_message_threshold`** (`agents.defaults`): **Deprecated and ignored.** This field is accepted in config for compatibility but has no effect, and PicoClaw logs a warning when it is present in `config.json` or set through `PICOCLAW_AGENTS_DEFAULTS_SUMMARIZE_MESSAGE_THRESHOLD`. Summarization is driven by `summarize_token_percent` instead.
 >
 > **`llm_retry_on_empty_content`** (`agents.defaults`, default `true`): when the model returns a successful response with no text content and no tool calls, PicoClaw retries the request using the same budget as transient provider errors (see `max_llm_retries`). Responses that include tool calls are never retried on this condition; an empty text body is intentional when the model is requesting tools.
 >
@@ -1428,7 +1453,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
   },
   "tools": {
     "web": {
-      "duckduckgo": {
+      "keenable": {
         "enabled": true,
         "max_results": 5
       }
@@ -1447,7 +1472,7 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 
 ### Tool Loop Detection
 
-Loop detection is a guard, on by default, within one turn against repeated identical tool calls anywhere in the sliding window (not only consecutive ones), one tool failing over and over, repeated denials of the same tool, and runaway web searches or subagent spawns:
+Loop detection is a guard, on by default, within one turn against repeated identical tool calls anywhere in the sliding window (not only consecutive ones), periodic cycles of two to four calls (`A-B-A-B`, `A-B-C-A-B-C`, `A-B-C-D-A-B-C-D`), one tool failing over and over, repeated denials of the same tool, and runaway web searches or subagent spawns:
 
 ```json
 {
@@ -1481,7 +1506,7 @@ Loop detection is a guard, on by default, within one turn against repeated ident
 | `max_subagents` | `50` | Per-turn ceiling on `spawn` calls (including `tasks[]` batches). `0` disables the cap. |
 | `exempt_tools` | `[]` | Extra tool names that may repeat an identical call (pollers). Added to the built-in `spawn_status` and `*_poll` exemptions. |
 
-Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call is not recorded and resets the window. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
+Calls are compared using the tool name, the complete arguments and the result, so legitimate pagination, different paths or IDs, and a file re-read after an edit all remain distinct. A trailing pattern of two to four calls that repeats exactly is tracked as a cycle independently of `window_size`: it warns after two full repetitions (`A-B-A-B`) and stops the turn once it reaches `critical_threshold` repetitions, so a period-four cycle still stops even when six copies of each call do not fit in the sliding window. Output that embeds a timestamp or duration never repeats, so such a call is only caught by the failure thresholds. Pollers are excluded because waiting on a state that has not changed yet is not a loop: `spawn_status`, every tool whose name ends in `_poll`, and the tools listed in `exempt_tools`. An excluded call is not recorded and resets the window and cycle tracking. The feature is enabled by default and complements, rather than replaces, `max_tool_iterations`.
 
 Denied calls have their own rule. A call denied by the turn profile, a hook, an approval request or a per-turn cap counts as a denial: the tool result tells the model the action will not succeed if retried and names the change that would unblock it, and a second denial of the same tool stops the turn with a message naming the blocker and the unblock step. A successful call of the same tool clears its count. Denied calls do not use the failure thresholds above, so a policy rejection stops the turn sooner than a tool that merely failed, and retrying cannot re-prompt the user.
 

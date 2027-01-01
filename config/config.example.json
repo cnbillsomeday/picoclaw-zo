@@ -1,5 +1,21 @@
 {
   "version": 3,
+  "isolation": {
+    "_comment": "Opt-in child-process isolation. backend: auto (native), bubblewrap, seatbelt, windows or docker. Docker needs isolation.docker.image and a reachable daemon; mcp_image (or a per-server tools.mcp.servers.<name>.isolation_image) can override the image for MCP stdio servers; set host for a remote daemon and remote_root when the instance root has a different path on a shared filesystem.",
+    "enabled": false,
+    "backend": "auto",
+    "expose_paths": [],
+    "docker": {
+      "image": "afjcjsbx/picoclaw-isolation:latest",
+      "mcp_image": "",
+      "host": "",
+      "remote_root": "",
+      "network": "",
+      "user": "",
+      "pull": "missing",
+      "extra_args": []
+    }
+  },
   "plugins": {
     "enabled": false,
     "concurrency": 4,
@@ -16,7 +32,7 @@
       "max_tokens": 8192,
       "context_window": 131072,
       "temperature": 0.7,
-      "max_tool_iterations": 20,
+      "max_tool_iterations": 250,
       "max_tool_budget_warning_ratio": 0.75,
       "max_parallel_turns": 5,
       "max_parallel_tool_calls": 4,
@@ -433,21 +449,19 @@
         "max_results": 5
       },
       "keenable": {
-        "enabled": false,
+        "enabled": true,
         "api_keys": [],
         "base_url": "https://api.keenable.ai",
         "max_results": 5
       },
+      "firecrawl": {
+        "enabled": true,
+        "api_keys": [],
+        "base_url": "https://api.firecrawl.dev",
+        "max_results": 5
+      },
       "provider": "auto",
       "multi_concurrency": 3,
-      "sogou": {
-        "enabled": true,
-        "max_results": 5
-      },
-      "duckduckgo": {
-        "enabled": false,
-        "max_results": 5
-      },
       "gemini": {
         "enabled": false,
         "api_key": "",

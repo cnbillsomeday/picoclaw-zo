@@ -26,10 +26,9 @@ func DefaultConfig() *Config {
 				Workspace:                 workspacePath,
 				RestrictToWorkspace:       true,
 				MaxTokens:                 32768,
-				MaxToolIterations:         50,
+				MaxToolIterations:         250,
 				MaxToolBudgetWarningRatio: DefaultMaxToolBudgetWarningRatio,
 				RunBudgetWarningThreshold: DefaultRunBudgetWarningThreshold,
-				SummarizeMessageThreshold: 20,
 				SummarizeTokenPercent:     75,
 				SteeringMode:              "one-at-a-time",
 				MaxParallelTurns:          5,
@@ -379,14 +378,13 @@ func DefaultConfig() *Config {
 					MaxResults: 5,
 				},
 				Keenable: KeenableConfig{
+					Enabled:    true,
 					BaseURL:    "https://api.keenable.ai",
 					MaxResults: 5,
 				},
-				Sogou: SogouConfig{
+				Firecrawl: FirecrawlConfig{
 					Enabled:    true,
-					MaxResults: 5,
-				},
-				DuckDuckGo: DuckDuckGoConfig{
+					BaseURL:    "https://api.firecrawl.dev",
 					MaxResults: 5,
 				},
 				Gemini: GeminiSearchConfig{
@@ -533,13 +531,8 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{},
-		BuildInfo: BuildInfo{
-			Version:   Version,
-			GitCommit: GitCommit,
-			BuildTime: BuildTime,
-			GoVersion: GoVersion,
-		},
+		Voice:     VoiceConfig{},
+		BuildInfo: CurrentBuildInfo(),
 	}
 }
 

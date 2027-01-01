@@ -85,6 +85,22 @@ func (al *AgentLoop) handleCommand(
 		if result.Err != nil {
 			return mapCommandError(result), true
 		}
+		if opts != nil && opts.goalKickoff != "" {
+			al.publishGoalText(ctx, goalRoute{
+				Context:    msg.Context,
+				Channel:    msg.Channel,
+				ChatID:     msg.ChatID,
+				SessionKey: opts.Dispatch.SessionKey,
+				AgentID:    agent.ID,
+			}, commandReply, false)
+			if !opts.goalKickoffKeepMedia {
+				opts.Dispatch.Media = nil
+			}
+			opts.Dispatch.UserMessage = opts.goalKickoff
+			opts.goalKickoff = ""
+			opts.goalKickoffKeepMedia = false
+			return "", false
+		}
 		if commandReply != "" {
 			return commandReply, true
 		}
@@ -290,6 +306,12 @@ func (al *AgentLoop) buildCommandsRuntime(
 		Config:       cfg,
 		VoiceMode:    al.voiceMode(opts.Dispatch.SessionKey),
 		ListAgentIDs: registry.ListAgentIDs,
+		GoalCommand: func(ctx context.Context, arg string) (string, error) {
+			if opts == nil || agent == nil {
+				return "", fmt.Errorf("goal command unavailable")
+			}
+			return al.handleGoalCommand(ctx, agent, opts, arg)
+		},
 		ListDefinitions: func() []commands.Definition {
 			return al.commandDefinitions(agent, channel)
 		},
@@ -451,6 +473,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 			return al.setVoiceMode(opts.Dispatch.SessionKey, mode)
 		},
 	}
+	if opts != nil {
+		rt.SessionKey = opts.Dispatch.SessionKey
+	}
 	rt.StopActiveTurn = func() (commands.StopResult, error) {
 		if opts == nil {
 			return commands.StopResult{}, fmt.Errorf("process options not available")
@@ -566,6 +591,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				}
 			}
 			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
+			al.clearGoalForSession(agent, opts.Dispatch.SessionKey)
 			return nil
 		}
 
@@ -576,9 +602,9 @@ func (al *AgentLoop) buildCommandsRuntime(
 			// Manual compaction runs outside the normal turn context, so the
 			// channel and chat come from the dispatch request. This keeps the
 			// Web UI compaction indicator working for /compact too.
-			channel := opts.Dispatch.Channel()
+			targetChannel := opts.Dispatch.Channel()
 			chatID := opts.Dispatch.ChatID()
-			al.notifyCompactionStateForTarget(channel, chatID, channels.CompactionStateRunning)
+			al.notifyCompactionStateForTarget(targetChannel, chatID, channels.CompactionStateRunning)
 			// Same as /clear: the owning agent must be resolvable from the session.
 			ensureSessionMetadata(
 				agent.Sessions,
@@ -593,7 +619,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				if outcome.Compacted {
 					state = channels.CompactionStateCompleted
 				}
-				al.notifyCompactionStateForTarget(channel, chatID, state)
+				al.notifyCompactionStateForTarget(targetChannel, chatID, state)
 			}()
 			if before != nil {
 				outcome.TokensBefore = before.HistoryTokens
@@ -654,6 +680,42 @@ func (al *AgentLoop) buildCommandsRuntime(
 				return nil, nil
 			}
 			return sessionUsageSummary(ctx, agent, opts.Dispatch.SessionKey)
+		}
+
+		rt.GetHistory = func(callCtx context.Context) ([]providers.Message, error) {
+			if agent.Sessions == nil {
+				return nil, fmt.Errorf("session store not configured")
+			}
+			if strings.TrimSpace(sessionKey) == "" {
+				return nil, fmt.Errorf("session key not available")
+			}
+			return agent.Sessions.GetHistory(callCtx, sessionKey)
+		}
+		if opts != nil {
+			targetChannel := opts.Dispatch.Channel()
+			if strings.TrimSpace(targetChannel) == "" {
+				targetChannel = channel
+			}
+			targetChatID := opts.Dispatch.ChatID()
+			if al.supportsFileDelivery(targetChannel) && strings.TrimSpace(targetChatID) != "" {
+				rt.SendFile = func(
+					callCtx context.Context,
+					filename, contentType string,
+					data []byte,
+					caption string,
+				) error {
+					return al.deliverCommandFile(
+						callCtx,
+						targetChannel,
+						opts.Dispatch,
+						agent.ID,
+						filename,
+						contentType,
+						data,
+						caption,
+					)
+				}
+			}
 		}
 	}
 	return rt
